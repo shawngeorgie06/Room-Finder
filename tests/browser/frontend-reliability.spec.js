@@ -787,3 +787,17 @@ test('cookie banner records a decline and stays dismissed', async ({page,appURL}
   await page.reload();
   await expect(banner).toBeHidden();
 });
+
+test('a decline that never reaches the server keeps the banner open to retry', async ({page,appURL}) => {
+  await page.goto(appURL);
+  const banner = page.locator('#cookie-banner');
+  await page.route('**/privacy/analytics', route => route.abort('connectionreset'));
+  await banner.getByRole('button', {name: 'Decline'}).click();
+  await expect(page.locator('#cookie-banner-error')).toContainText("Couldn't save");
+  await expect(banner).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('rf_cookie_consent'))).toBeNull();
+  await page.unroute('**/privacy/analytics');
+  await banner.getByRole('button', {name: 'Decline'}).click();
+  await expect(banner).toBeHidden();
+  expect(await page.evaluate(() => localStorage.getItem('rf_cookie_consent'))).toBe('declined');
+});

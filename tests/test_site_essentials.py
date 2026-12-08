@@ -107,3 +107,18 @@ def test_global_privacy_control_is_honored(client):
 
 def test_analytics_preference_rejects_unknown_values(client):
     assert client.post('/privacy/analytics', data={'analytics': 'maybe'}).status_code == 400
+
+
+def test_force_https_redirects_before_availability_validation(make_client):
+    client = make_client(FORCE_HTTPS='1', TRUSTED_PROXY_HOPS='1')
+    response = client.get('/api/rooms?until=bad', headers={'X-Forwarded-Proto': 'http'})
+    assert response.status_code == 308
+
+
+@pytest.mark.parametrize('payload', [{'analytics': True}, ['off'], {'analytics': ['off']}, 'off', None])
+def test_analytics_preference_rejects_malformed_json(client, payload):
+    assert client.post('/privacy/analytics', json=payload).status_code == 400
+
+
+def test_analytics_preference_accepts_json(client):
+    assert client.post('/privacy/analytics', json={'analytics': 'off'}).get_json() == {'analytics': 'off'}

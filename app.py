@@ -584,6 +584,14 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
 
     availability_paths = {'/api/rooms', '/api/rooms/all', '/api/buildings', '/api/room/schedule'}
 
+    # Registered first: Flask runs before_request hooks in order, and plain
+    # HTTP must redirect before any validation can answer it.
+    @app.before_request
+    def enforce_https():
+        # /ping stays reachable over plain HTTP for platform health checks.
+        if app.config['FORCE_HTTPS'] and not request.is_secure and request.path != '/ping':
+            return redirect(request.url.replace('http://', 'https://', 1), code=308)
+
     @app.before_request
     def prepare_availability_context():
         if request.path not in availability_paths | {'/api/schedule-info', '/api/heatmap', '/api/terms'}:
@@ -631,12 +639,6 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
                     message = 'Choose a shorter duration or a start time; this search cannot cross midnight.'
             return jsonify({'error': message, 'error_code': code}), 400
         g.query_until = until
-
-    @app.before_request
-    def enforce_https():
-        # /ping stays reachable over plain HTTP for platform health checks.
-        if app.config['FORCE_HTTPS'] and not request.is_secure and request.path != '/ping':
-            return redirect(request.url.replace('http://', 'https://', 1), code=308)
 
     @app.after_request
     def add_security_headers(response):
@@ -721,7 +723,11 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
     @app.route(ANALYTICS_PREFERENCE_ENDPOINT, methods=['POST'])
     def analytics_preference():
         """Record the cookie-banner choice server-side (the visitor cookie is HttpOnly)."""
-        choice = (request.form.get('analytics') or (request.get_json(silent=True) or {}).get('analytics') or '').strip()
+        choice = request.form.get('analytics')
+        if choice is None:
+            payload = request.get_json(silent=True)
+            choice = payload.get('analytics') if isinstance(payload, dict) else None
+        choice = choice.strip() if isinstance(choice, str) else ''
         if choice not in ('on', 'off'):
             return jsonify({'error': "analytics must be 'on' or 'off'"}), 400
         response = jsonify({'analytics': choice})

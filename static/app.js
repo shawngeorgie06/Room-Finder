@@ -2577,14 +2577,25 @@ function openCookieSettings() {
 
 async function setCookieConsent(accepted) {
   const banner = $('cookie-banner');
-  if (banner) banner.hidden = true;
-  try { localStorage.setItem(COOKIE_CONSENT_KEY, accepted ? 'accepted' : 'declined'); } catch {}
+  const errorEl = $('cookie-banner-error');
+  if (errorEl) errorEl.textContent = '';
+  let saved = false;
   try {
-    await fetch('/privacy/analytics', {
+    const res = await fetch('/privacy/analytics', {
       method: 'POST', cache: 'no-store',
       body: new URLSearchParams({ analytics: accepted ? 'on' : 'off' }),
     });
-  } catch {}  // offline: the stored choice re-syncs next time the banner is used
+    saved = res.ok;
+  } catch {}
+  // A decline only counts once the server has it; otherwise visits would keep
+  // being logged while the banner claims the choice was saved.
+  if (!saved && !accepted) {
+    if (banner) banner.hidden = false;
+    if (errorEl) errorEl.textContent = "Couldn't save your choice. Check your connection and try again.";
+    return;
+  }
+  try { localStorage.setItem(COOKIE_CONSENT_KEY, accepted ? 'accepted' : 'declined'); } catch {}
+  if (banner) banner.hidden = true;
 }
 
 async function init() {

@@ -167,6 +167,7 @@
     background: #121212; border: 1px solid rgba(63,255,139,0.3); border-radius: 10px;
     box-shadow: 0 12px 40px rgba(0,0,0,0.75); color: #e6e4e4; font-size: 14px; line-height: 1.5;
   }
+  #cookie-banner-error:empty { display: none; }
   .cookie-banner a { color: #3fff8b; text-decoration: underline; text-underline-offset: 2px; }
   .cookie-banner .cb-actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
   .cookie-banner button {
@@ -967,6 +968,7 @@
     <button type="button" class="cb-accept" onclick="setCookieConsent(true)">Accept</button>
     <button type="button" class="cb-decline" onclick="setCookieConsent(false)">Decline</button>
   </div>
+  <p id="cookie-banner-error" role="alert" style="margin:8px 0 0;color:#ff716c"></p>
 </section>
 
 <script src="/static/vendor/leaflet/leaflet.js"></script>
