@@ -2,7 +2,7 @@
 
 Find empty classrooms at NJIT in real time. Shows which rooms are currently unoccupied, how long until the next class, and lets you plan ahead by checking any day or time.
 
-Deployed on Render. Set `SITE_URL` to the public URL so canonical links, the sitemap and social previews point to it.
+Live at: [https://njit-commuters-room-finder.onrender.com](https://njit-commuters-room-finder.onrender.com) (Render). Set `SITE_URL` to this origin so canonical links, the sitemap and social previews point to it.
 
 ---
 
