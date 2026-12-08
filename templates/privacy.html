@@ -1,0 +1,62 @@
+{% extends "_page.html" %}
+{% block title %}Privacy Policy{% endblock %}
+{% block description %}What NJIT Room Finder collects, why, how long it is kept, and how to opt out.{% endblock %}
+{% block content %}
+<h1>Privacy Policy</h1>
+<p class="meta">Last updated December 8, 2026</p>
+
+<p>NJIT Room Finder is an independent student project that shows which NJIT classrooms are free, based on the public class schedule. It has no user accounts and does not ask for your name, email or NJIT credentials.</p>
+
+<h2>What we collect</h2>
+<p>When you open the home page, and only if you have not opted out, the server records one entry with:</p>
+<ul>
+  <li>the date and time of the visit;</li>
+  <li>a random browser ID stored in a first-party cookie named <code>room_finder_visitor</code>. It is not linked to who you are;</li>
+  <li>a truncated, salted one-way hash of your network address. The address itself is not stored;</li>
+  <li>your browser's user-agent string;</li>
+  <li>the referring page's origin and path, without any query string.</li>
+</ul>
+<p>We use this only to count visits and unique visitors so we can tell whether the tool is useful. It is not sold or shared, and it is not used for advertising. No third-party analytics or ad trackers are used.</p>
+
+<h2>Retention</h2>
+<p>Visit records are deleted automatically after 90 days.</p>
+
+<h2>Cookies and local storage</h2>
+<ul>
+  <li><code>room_finder_visitor</code> is an analytics cookie that holds the random ID described above. It lasts one year and is set unless you decline analytics.</li>
+  <li><code>room_finder_analytics</code> is a strictly necessary cookie. It remembers that you declined analytics.</li>
+  <li>Your browser's local storage keeps your preferences on your device only: saved rooms, filters and your cookie choice.</li>
+  <li>The app caches pages and schedule data on your device so it works offline.</li>
+</ul>
+<p>If your browser sends a <a href="https://globalprivacycontrol.org/" rel="noopener">Global Privacy Control</a> signal, we treat that as a decline and record nothing.</p>
+<p><button type="button" class="ghost" id="privacy-optout">Turn off analytics</button> <span id="privacy-optout-status" role="status" class="meta"></span></p>
+
+<h2>Location</h2>
+<p>If you sort buildings by "Nearest", your browser asks for permission first. Your location is only used on your device to sort buildings by distance. It is never sent to our server.</p>
+
+<h2>Third-party services</h2>
+<p>Map tiles are loaded directly from OpenStreetMap, CARTO and Esri. Those providers receive your network address and browser details as part of normal web requests, under their own privacy policies. The bookmarklet setup page loads fonts from Google Fonts.</p>
+
+<h2>Schedule data</h2>
+<p>Room availability comes from NJIT's public course schedule. It lists courses, rooms, times and instructor names as NJIT publishes them.</p>
+
+<h2>Your choices and contact</h2>
+<p>You can decline analytics in the cookie banner or with the button above. Your choice is stored in a cookie, so if you clear this site's cookies, the choice is lost and you'll need to decline again. Global Privacy Control works without any cookie. For questions or deletion requests, <a href="https://github.com/shawngeorgie06/Room-Finder/issues" rel="noopener">open an issue on the project's GitHub page</a>.</p>
+
+<h2>Changes</h2>
+<p>If this policy changes, the "Last updated" date above will change too.</p>
+
+<script>
+  document.getElementById('privacy-optout').addEventListener('click', async () => {
+    const status = document.getElementById('privacy-optout-status');
+    try {
+      const res = await fetch('/privacy/analytics', {method: 'POST', body: new URLSearchParams({analytics: 'off'})});
+      if (!res.ok) throw new Error();
+      try { localStorage.setItem('rf_cookie_consent', 'declined'); } catch (e) {}
+      status.textContent = 'Analytics are off for this browser.';
+    } catch (e) {
+      status.textContent = "Couldn't save your choice. Please try again.";
+    }
+  });
+</script>
+{% endblock %}

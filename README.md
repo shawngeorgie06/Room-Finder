@@ -2,7 +2,7 @@
 
 Find empty classrooms at NJIT in real time. Shows which rooms are currently unoccupied, how long until the next class, and lets you plan ahead by checking any day or time.
 
-Live at: [https://room-finder.onrender.com](https://room-finder.onrender.com) *(replace with your Render URL)*
+Live at: [https://njit-commuters-room-finder.onrender.com](https://njit-commuters-room-finder.onrender.com) (Render). Set `SITE_URL` to this origin so canonical links, the sitemap and social previews point to it.
 
 ---
 
@@ -82,6 +82,8 @@ Node is only needed for CSS/service-worker release steps and browser tests
 | `VISIT_DB_PATH` | SQLite visitor log path. Default `instance/visits.sqlite3` (Flask instance folder). |
 | `SCHEDULE_STORAGE_DIR` | Where uploaded schedules and the manifest are stored. Default: the app directory (next to `app.py`). |
 | `TRUSTED_PROXY_HOPS` | Non-negative integer, default `0`. When >0, applies `ProxyFix` for that many proxy hops (client IP and scheme). Only set it if your ingress strips/sets `X-Forwarded-*`; an invalid value stops startup. |
+| `SITE_URL` | Public origin, e.g. `https://rooms.example.edu`. Used for canonical links, `sitemap.xml`, `robots.txt` and Open Graph/Twitter image URLs. Defaults to the request's own host. |
+| `FORCE_HTTPS` | `1` to 308-redirect plain-HTTP requests (except `/ping`) to HTTPS. Requires `TRUSTED_PROXY_HOPS` ≥ 1 behind a TLS-terminating proxy (e.g. Render: `1`), otherwise startup fails rather than redirect-looping. HSTS is sent on every HTTPS response regardless. |
 | `RENDER_EXTERNAL_URL` | If set, a background thread pings `/ping` every 14 minutes (keep-alive). |
 
 Use long random secrets (the rate limiter code recommends at least 32 printable
@@ -264,6 +266,10 @@ POST /api/upload-schedule  # Upload (UPLOAD_PASSWORD)
 GET  /api/export-schedule  # Download a stored term (UPLOAD_PASSWORD)
 GET  /admin/visits         # Visitor report (ADMIN_PASSWORD)
 GET  /ping                 # Health check
+GET  /privacy              # Privacy policy
+GET  /terms                # Terms of use
+POST /privacy/analytics    # Cookie-banner choice: analytics=on|off (off = no visit log, no visitor cookie)
+GET  /robots.txt, /sitemap.xml, /favicon.ico
 ```
 
 ### Visitor report
@@ -271,7 +277,8 @@ GET  /ping                 # Health check
 `/admin/visits` (HTTP Basic, password = `ADMIN_PASSWORD`) shows page-opens of the
 home page: time (Eastern), a random browser-cookie ID, a truncated salted hash of the
 network address, user agent (500 chars), and the referrer reduced to origin + path.
-No real names are collected. Records older than 90 days are deleted automatically.
+No real names are collected. Records older than 90 days are deleted automatically. Visitors who decline in the cookie banner, or whose browser sends
+Global Privacy Control (`Sec-GPC: 1`), are not recorded and get no visitor cookie.
 
 ---
 

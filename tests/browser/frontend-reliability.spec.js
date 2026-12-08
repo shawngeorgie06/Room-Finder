@@ -399,9 +399,11 @@ test('missing server auth configuration has clear recovery and retains the uploa
   await ready(page, appURL);
   await page.evaluate(() => switchView('settings'));
   await page.locator('#csv-file-input').setInputFiles({name:'retry.csv',mimeType:'text/csv',buffer:Buffer.from('schedule')});
+  await page.locator('#upload-password').fill('fixture-password');
   await page.locator('#upload-btn').click();
   await expect(page.locator('#upload-status')).toContainText('configured upload password');
   await expect(page.locator('#file-preview-name')).toHaveText('retry.csv');
+  await page.locator('#upload-password').fill('fixture-password');
   await page.locator('#export-btn').click();
   await expect(page.locator('#upload-status')).toContainText('administrator');
   await expect(page.locator('#export-btn')).toBeEnabled();
@@ -540,6 +542,7 @@ test('F2 capped imported diagnostic is literal text, never markup',async({page,a
   }});
   await page.goto(appURL+'?view=settings');
   await page.locator('#csv-file-input').setInputFiles({name:'bad.csv',mimeType:'text/csv',buffer:Buffer.from('bad')});
+  await page.locator('#upload-password').fill('fixture-password');
   await page.locator('#upload-btn').click();
   await expect(page.locator('#upload-status')).toHaveText(diagnostic.slice(0,600));
   await expect(page.locator('#upload-status img')).toHaveCount(0);
@@ -553,6 +556,7 @@ test('F8 export allows a longer read but remains bounded',async({page,appURL})=>
     if (url.pathname === '/api/export-schedule') {exports++;return true;}return false;
   }});
   await page.goto(appURL+'?view=settings');
+  await page.locator('#upload-password').fill('fixture-password');
   await page.locator('#export-btn').click();
   await expect.poll(()=>exports).toBe(1);
   await page.clock.fastForward(13000);
@@ -576,6 +580,7 @@ for (const failure of ['connectionreset',502,504]) test(`F8 interrupted upload w
   }});
   await page.goto(appURL+'?view=settings');
   await page.locator('#csv-file-input').setInputFiles({name:'maybe.csv',mimeType:'text/csv',buffer:Buffer.from(VALID_CSV)});
+  await page.locator('#upload-password').fill('fixture-password');
   await page.locator('#upload-btn').click();
   await expect(page.locator('#upload-status')).toContainText('may have been applied');
   await page.waitForTimeout(150);
@@ -715,6 +720,7 @@ test('F8 upload has longer bounded timeout and warns uncertain application witho
   await ready(page,appURL);
   await page.evaluate(()=>switchView('settings'));
   await page.locator('#csv-file-input').setInputFiles({name:'slow.csv',mimeType:'text/csv',buffer:Buffer.from(VALID_CSV)});
+  await page.locator('#upload-password').fill('fixture-password');
   await page.locator('#upload-btn').click();
   await expect.poll(()=>calls).toBe(1);
   await page.clock.fastForward(13000);
@@ -755,4 +761,43 @@ test.describe('campus time does not follow browser timezone', () => {
     await expect(page.locator('#grid-timestamp')).toContainText('1:00 PM ET');
     await expect(page.locator('#hdr-day')).toHaveText('Monday');
   });
+});
+
+test('upload and export ask for the password before sending anything', async ({page,appURL}) => {
+  const sent = [];
+  page.on('request', r => {if (/\/api\/(upload|export)-schedule/.test(r.url())) sent.push(r.url());});
+  await page.goto(appURL + '?view=settings');
+  await page.locator('#csv-file-input').setInputFiles({name:'ok.csv',mimeType:'text/csv',buffer:Buffer.from(VALID_CSV)});
+  await page.locator('#upload-btn').click();
+  await expect(page.locator('#upload-status')).toContainText('Enter the upload password');
+  await expect(page.locator('#upload-password')).toBeFocused();
+  await page.locator('#csv-file-input').setInputFiles({name:'big.csv',mimeType:'text/csv',buffer:Buffer.alloc(10 * 1024 * 1024 + 1, 'a')});
+  await expect(page.locator('#upload-status')).toContainText('The limit is 10 MB');
+  expect(sent).toEqual([]);
+});
+
+test('cookie banner records a decline and stays dismissed', async ({page,appURL}) => {
+  await page.goto(appURL);
+  const banner = page.locator('#cookie-banner');
+  await expect(banner).toBeVisible();
+  const posted = page.waitForRequest(r => r.url().endsWith('/privacy/analytics') && r.method() === 'POST');
+  await banner.getByRole('button', {name: 'Decline'}).click();
+  expect((await posted).postData()).toBe('analytics=off');
+  await expect(banner).toBeHidden();
+  await page.reload();
+  await expect(banner).toBeHidden();
+});
+
+test('a decline that never reaches the server keeps the banner open to retry', async ({page,appURL}) => {
+  await page.goto(appURL);
+  const banner = page.locator('#cookie-banner');
+  await page.route('**/privacy/analytics', route => route.abort('connectionreset'));
+  await banner.getByRole('button', {name: 'Decline'}).click();
+  await expect(page.locator('#cookie-banner-error')).toContainText("Couldn't save");
+  await expect(banner).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('rf_cookie_consent'))).toBeNull();
+  await page.unroute('**/privacy/analytics');
+  await banner.getByRole('button', {name: 'Decline'}).click();
+  await expect(banner).toBeHidden();
+  expect(await page.evaluate(() => localStorage.getItem('rf_cookie_consent'))).toBe('declined');
 });
