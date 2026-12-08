@@ -418,11 +418,11 @@ function switchView(view) {
       if (nav) {
         if (v === view) {
           nav.classList.add('active-nav');
-          nav.classList.remove('text-on-surface-variant/60');
+          nav.classList.remove('text-on-surface-variant');
           nav.setAttribute('aria-current', 'page');
         } else {
           nav.classList.remove('active-nav');
-          nav.classList.add('text-on-surface-variant/60');
+          nav.classList.add('text-on-surface-variant');
           nav.removeAttribute('aria-current');
         }
       }
@@ -1010,7 +1010,7 @@ function closeSearchUI({ clear = false } = {}) {
 function addSearchGroupLabel(parent, text) {
   const lab = document.createElement('div');
   lab.setAttribute('role', 'presentation');
-  lab.style.cssText = "padding:10px 14px 6px;font-family:'Space Grotesk',sans-serif;font-size:9px;font-weight:700;color:#767575;text-transform:uppercase;letter-spacing:0.18em";
+  lab.style.cssText = "padding:10px 14px 6px;font-family:'Space Grotesk',sans-serif;font-size:11px;font-weight:700;color:#949292;text-transform:uppercase;letter-spacing:0.18em";
   lab.textContent = text;
   parent.appendChild(lab);
 }
@@ -1137,7 +1137,7 @@ function renderSearchModel(container, model) {
             <div style="font-family:'Space Grotesk',sans-serif;font-size:10px;color:#adaaaa;margin-top:2px">Best matching rooms in this query</div>
           </div>
         </div>
-        <span class="material-symbols-outlined" style="font-size:16px;color:#767575">arrow_forward</span>`;
+        <span class="material-symbols-outlined" style="font-size:16px;color:#949292">arrow_forward</span>`;
     });
   }
 
@@ -1701,10 +1701,20 @@ function handleDrop(e) {
   if (file) handleFileSelect(file);
 }
 
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // matches the server limit
+
 function handleFileSelect(file) {
   if (!file) return;
   if (!file.name.toLowerCase().endsWith('.csv') && !file.name.toLowerCase().endsWith('.xlsx')) {
     showUploadStatus('error', 'Only CSV or Excel (.xlsx) files are accepted.');
+    return;
+  }
+  if (file.size > MAX_UPLOAD_BYTES) {
+    showUploadStatus('error', `That file is ${(file.size / 1048576).toFixed(1)} MB. The limit is 10 MB.`);
+    return;
+  }
+  if (file.size === 0) {
+    showUploadStatus('error', 'That file is empty.');
     return;
   }
   selectedFile = file;
@@ -1744,6 +1754,11 @@ function clearFileSelection() {
 
 async function uploadSchedule() {
   if (!selectedFile) return;
+  if (!($('upload-password')?.value || '').trim()) {
+    showUploadStatus('error', 'Enter the upload password first.');
+    $('upload-password')?.focus();
+    return;
+  }
   const btn = $('upload-btn');
   if (btn) { btn.disabled = true; btn.textContent = 'Uploading…'; }
   const form = new FormData();
@@ -1801,6 +1816,7 @@ async function exportSchedule() {
     const terms = await loadExportTerms();
     const term = terms.find(item => String(item.term) === $('export-term')?.value);
     if (!term) { showUploadStatus('error', 'No stored schedule to export. Upload a valid schedule first.'); return; }
+    if (!password) { showUploadStatus('error', 'Enter the upload password to export.'); $('upload-password')?.focus(); return; }
     const {data, filename} = await reliability.request('/api/export-schedule?' + new URLSearchParams({term:term.term}), {
       headers: {Authorization: `Bearer ${password}`}, responseType:'blob', cache:'no-store', timeoutMs:60000,
     });
@@ -2070,7 +2086,7 @@ function setGeoStatus(msg, color) {
   if (!el) return;
   if (!msg) { el.classList.add('hidden'); return; }
   el.textContent = msg;
-  el.style.color = color || '#767575';
+  el.style.color = color || '#949292';
   el.classList.remove('hidden');
 }
 
@@ -2138,7 +2154,7 @@ function _updateSortButtons() {
 async function setFindRoomSort(mode) {
   if (mode === 'distance') {
     if (!state.userPos || isPositionStale(state.userPos, Date.now())) {
-      setGeoStatus('Getting your location…', '#767575');
+      setGeoStatus('Getting your location…', '#949292');
       try {
         await requestLocation();
         setGeoStatus('');
@@ -2259,7 +2275,7 @@ function renderFindRoom(rooms) {
   res.innerHTML = '';
 
   if (!sorted.length) {
-    res.innerHTML = `<div style="text-align:center;padding:48px;color:#767575;font-family:'Space Grotesk',sans-serif;font-size:11px;text-transform:uppercase">No rooms available</div>`;
+    res.innerHTML = `<div style="text-align:center;padding:48px;color:#949292;font-family:'Space Grotesk',sans-serif;font-size:11px;text-transform:uppercase">No rooms available</div>`;
     return;
   }
 
@@ -2538,7 +2554,41 @@ async function scheduledRefresh() {
   nextRefreshAt = Date.now() + REFRESH_INTERVAL_MS;
 }
 
+// ── Cookie consent ──────────────────────────────────────────────────────────
+const COOKIE_CONSENT_KEY = 'rf_cookie_consent';
+
+function readCookieConsent() {
+  try { return localStorage.getItem(COOKIE_CONSENT_KEY); } catch { return null; }
+}
+
+function initCookieConsent() {
+  // Global Privacy Control is already honored server-side; don't ask.
+  if (navigator.globalPrivacyControl || readCookieConsent()) return;
+  const banner = $('cookie-banner');
+  if (banner) banner.hidden = false;
+}
+
+function openCookieSettings() {
+  const banner = $('cookie-banner');
+  if (!banner) return;
+  banner.hidden = false;
+  banner.querySelector('.cb-accept')?.focus();
+}
+
+async function setCookieConsent(accepted) {
+  const banner = $('cookie-banner');
+  if (banner) banner.hidden = true;
+  try { localStorage.setItem(COOKIE_CONSENT_KEY, accepted ? 'accepted' : 'declined'); } catch {}
+  try {
+    await fetch('/privacy/analytics', {
+      method: 'POST', cache: 'no-store',
+      body: new URLSearchParams({ analytics: accepted ? 'on' : 'off' }),
+    });
+  } catch {}  // offline: the stored choice re-syncs next time the banner is used
+}
+
 async function init() {
+  initCookieConsent();
   updateClock();
   setInterval(updateClock, 1000);
   setInterval(updateCountdown, 1000);

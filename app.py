@@ -11,7 +11,7 @@ import urllib.request
 from functools import wraps
 from datetime import datetime, date, time as time_of_day
 from zoneinfo import ZoneInfo
-from flask import Flask, g, jsonify, render_template, request, send_from_directory
+from flask import Flask, Response, g, jsonify, redirect, render_template, request, send_from_directory
 from werkzeug.middleware.proxy_fix import ProxyFix
 from dataclasses import dataclass, replace
 from types import MappingProxyType
@@ -416,6 +416,21 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # schedule exports are ~2 MB; 10 MB is gene
 BANNER_ORIGIN = 'https://generalssb-prod.ec.njit.edu'
 UPLOAD_ENDPOINT = '/api/upload-schedule'
 PROTECTED_ENDPOINTS = {UPLOAD_ENDPOINT, '/api/export-schedule', '/admin/visits'}
+ANALYTICS_PREFERENCE_ENDPOINT = '/privacy/analytics'
+ANALYTICS_OPT_OUT_COOKIE = 'room_finder_analytics'
+VISITOR_COOKIE = 'room_finder_visitor'
+# Public, indexable pages listed in sitemap.xml (path, change frequency).
+SITEMAP_PAGES = (('/', 'daily'), ('/privacy', 'yearly'), ('/terms', 'yearly'))
+
+
+def _env_flag(name):
+    return os.environ.get(name, '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _analytics_opted_out(req):
+    """Visitor declined analytics, or the browser sends Global Privacy Control."""
+    return (req.cookies.get(ANALYTICS_OPT_OUT_COOKIE) == 'off'
+            or req.headers.get('Sec-GPC', '').strip() == '1')
 
 
 class _ProtectedRateLimiter:
@@ -468,6 +483,14 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=proxy_hops, x_proto=proxy_hops,
                                 x_host=0, x_port=0, x_prefix=0)
     app.config['MAX_CONTENT_LENGTH'] = MAX_UPLOAD_BYTES
+    force_https = _env_flag('FORCE_HTTPS')
+    if force_https and not proxy_hops:
+        # Behind a TLS-terminating proxy the app only sees plain HTTP unless
+        # ProxyFix trusts X-Forwarded-Proto; redirecting then would loop forever.
+        raise ValueError('FORCE_HTTPS requires TRUSTED_PROXY_HOPS >= 1 behind a proxy.')
+    app.config['FORCE_HTTPS'] = force_https
+    # Canonical origin for sitemap/canonical/social tags, e.g. https://rooms.example.edu
+    app.config['SITE_URL'] = os.environ.get('SITE_URL', '').strip().rstrip('/')
     app.config['VISIT_DB_PATH'] = visit_db_path or os.environ.get(
         'VISIT_DB_PATH', os.path.join(app.instance_path, 'visits.sqlite3')
     )
@@ -609,6 +632,30 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
             return jsonify({'error': message, 'error_code': code}), 400
         g.query_until = until
 
+    @app.before_request
+    def enforce_https():
+        # /ping stays reachable over plain HTTP for platform health checks.
+        if app.config['FORCE_HTTPS'] and not request.is_secure and request.path != '/ping':
+            return redirect(request.url.replace('http://', 'https://', 1), code=308)
+
+    @app.after_request
+    def add_security_headers(response):
+        headers = response.headers
+        headers.setdefault('X-Content-Type-Options', 'nosniff')
+        headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
+        headers.setdefault('X-Frame-Options', 'SAMEORIGIN')
+        headers.setdefault('Permissions-Policy', 'geolocation=(self), camera=(), microphone=()')
+        if request.is_secure:
+            headers.setdefault('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+        return response
+
+    def _site_url():
+        return app.config['SITE_URL'] or request.url_root.rstrip('/')
+
+    @app.context_processor
+    def inject_site_url():
+        return {'site_url': _site_url()}
+
     @app.after_request
     def add_availability_headers(response):
         if hasattr(g, 'schedule_version'):
@@ -646,7 +693,11 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
 
     @app.route("/")
     def index():
-        visitor_id = normalize_visitor_id(request.cookies.get('room_finder_visitor'))
+        if _analytics_opted_out(request):
+            # Declined (cookie banner or Global Privacy Control): no log row,
+            # no identifier cookie. The page body is identical either way.
+            return render_template("index.html")
+        visitor_id = normalize_visitor_id(request.cookies.get(VISITOR_COOKIE))
         # Same identity as throttling; ProxyFix adjusts it only with explicit trust.
         ip_address = request.remote_addr or ''
         salt = os.environ.get('VISITOR_LOG_SALT') or os.environ.get('ADMIN_PASSWORD') or 'local-development'
@@ -662,10 +713,71 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
             app.logger.exception('Could not record visitor')
         response = app.make_response(render_template("index.html"))
         response.set_cookie(
-            'room_finder_visitor', visitor_id, max_age=60 * 60 * 24 * 365,
+            VISITOR_COOKIE, visitor_id, max_age=60 * 60 * 24 * 365,
             secure=request.is_secure, httponly=True, samesite='Lax'
         )
         return response
+
+    @app.route(ANALYTICS_PREFERENCE_ENDPOINT, methods=['POST'])
+    def analytics_preference():
+        """Record the cookie-banner choice server-side (the visitor cookie is HttpOnly)."""
+        choice = (request.form.get('analytics') or (request.get_json(silent=True) or {}).get('analytics') or '').strip()
+        if choice not in ('on', 'off'):
+            return jsonify({'error': "analytics must be 'on' or 'off'"}), 400
+        response = jsonify({'analytics': choice})
+        response.headers['Cache-Control'] = 'no-store'
+        if choice == 'off':
+            response.set_cookie(ANALYTICS_OPT_OUT_COOKIE, 'off', max_age=60 * 60 * 24 * 365,
+                                secure=request.is_secure, httponly=True, samesite='Lax')
+            response.delete_cookie(VISITOR_COOKIE, secure=request.is_secure, httponly=True, samesite='Lax')
+        else:
+            response.delete_cookie(ANALYTICS_OPT_OUT_COOKIE, secure=request.is_secure, httponly=True, samesite='Lax')
+        return response
+
+    @app.route('/privacy')
+    def privacy_policy():
+        return render_template('privacy.html')
+
+    @app.route('/terms')
+    def terms_of_use():
+        return render_template('terms.html')
+
+    @app.route('/robots.txt')
+    def robots_txt():
+        body = '\n'.join([
+            'User-agent: *',
+            'Disallow: /admin/',
+            'Disallow: /api/',
+            'Disallow: /privacy/analytics',
+            'Allow: /',
+            '',
+            f'Sitemap: {_site_url()}/sitemap.xml',
+            '',
+        ])
+        return Response(body, mimetype='text/plain')
+
+    @app.route('/sitemap.xml')
+    def sitemap_xml():
+        base = _site_url()
+        urls = ''.join(
+            f'  <url><loc>{base}{path}</loc><changefreq>{freq}</changefreq></url>\n'
+            for path, freq in SITEMAP_PAGES
+        )
+        body = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+                f'{urls}</urlset>\n')
+        return Response(body, mimetype='application/xml')
+
+    @app.route('/favicon.ico')
+    def favicon():
+        return send_from_directory(os.path.join(os.path.dirname(__file__), 'static'),
+                                   'favicon.ico', mimetype='image/vnd.microsoft.icon')
+
+    @app.errorhandler(404)
+    def not_found(error):
+        if request.path.startswith('/api/'):
+            return jsonify({'error': 'Not found.'}), 404
+        return render_template('404.html'), 404
 
     @app.route('/admin/visits')
     @_admin_required

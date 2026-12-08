@@ -15,7 +15,7 @@ module.exports = {
         "surface-container": "#1a1919",
         "on-surface": "#ffffff",
         "on-surface-variant": "#adaaaa",
-        "outline": "#767575",
+        "outline": "#949292",
         "outline-variant": "#484847",
         "primary": "#3fff8b",
         "on-primary": "#005d2c",
@@ -28,7 +28,7 @@ module.exports = {
         "free":    "#3fff8b",
         "soon":    "#f59e0b",
         "busy":    "#ff7166",
-        "unknown": "#767575",
+        "unknown": "#949292",
       },
       fontFamily: { "headline": ["Space Grotesk"],"body": ["Manrope"],"label": ["Space Grotesk"] },
       fontSize: {
