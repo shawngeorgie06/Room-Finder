@@ -1986,7 +1986,7 @@ async function loadRoomDetail(key, building, room) {
   if (localEligible()) {
     try {
       provisional = localPacket('/api/room/schedule', params, localClock()).data;
-      if (Array.isArray(provisional?.classes)) { state.detailData = provisional; renderRoomDetail(provisional); }
+      if (Array.isArray(provisional?.classes)) { state.detailData = provisional; state.detailProvisional = key; renderRoomDetail(provisional); }
       else provisional = null;
     } catch (_) { provisional = null; }
   }
@@ -1998,14 +1998,23 @@ async function loadRoomDetail(key, building, room) {
     const coherent = shown === snapshot && !meta.offline && meta.verified && meta.version === shown.meta.version &&
       meta.context?.day === ctx.day && meta.context?.at === ctx.at && meta.context?.timezone === ctx.timezone &&
       meta.context?.preview === (pinned || ctx.preview) && Array.isArray(packet.data?.classes);
-    if (!coherent) return refresh({ revalidate: Boolean(provisional) });
+    if (!coherent) { if (provisional) rollbackProvisional(); return refresh({ revalidate: Boolean(provisional) }); }
     // Later snapshot renders keep showing this room without another request.
     state.snapshot = { ...shown, detailKey: key, detail: packet.data };
+    if (shown === state.confirmedSnapshot) state.confirmedSnapshot = state.snapshot;
     state.detailData = packet.data;
+    if (state.detailProvisional === key) state.detailProvisional = '';
+    if (provisional && canonicalJSON(provisional) !== canonicalJSON(packet.data)) {
+      // Same version, same moment, different answer: the copy is not what the
+      // server serves. Drop it so the next tap cannot replay the stale answer.
+      invalidateLocalSchedule();
+    }
     if (!provisional || canonicalJSON(provisional) !== canonicalJSON(packet.data)) renderRoomDetail(packet.data);
   } catch (error) {
     if (error.kind === 'cancelled' || controller.signal.aborted || state.detailRoom !== key) return;
-    // Never leave an unconfirmed local answer standing: let the server decide.
+    // Never leave an unconfirmed local answer standing: show the loading
+    // sheet, and let the server (or its failure message) decide.
+    if (provisional) rollbackProvisional();
     return refresh({ revalidate: Boolean(provisional) });
   } finally {
     if (detailController === controller) detailController = null;
@@ -2020,6 +2029,7 @@ function closeRoomDetail() {
   const fwEl = $('room-free-window');
   if (fwEl) fwEl.classList.add('hidden');
   state.detailRoom = '';
+  state.detailProvisional = '';
   detailController?.abort();
   overlays.close('room-detail-sheet');
   syncURL();
@@ -2692,6 +2702,22 @@ function publishSnapshot(snapshot) {
   state.lastRoomsData = snapshot.freeAllDay ? snapshot.raw.available.filter(room => room.minutes_until_next === null) : snapshot.raw.available;
 }
 
+/** Take an unconfirmed local room sheet off screen (back to its loading state). */
+function clearDetailSheet() {
+  state.detailData = null;
+  detailScrolledFor = '';
+  const [building, room] = splitDetailRoom(state.detailRoom);
+  showRoomDetail(building, room);
+}
+
+/** Nothing unconfirmed may outlive a failed or rejected confirmation. */
+function rollbackProvisional() {
+  if (state.snapshot?.provisional) restoreConfirmedSnapshot();
+  // As master does for a fresh tap: loading, then the server's answer or failure.
+  if (state.detailRoom && state.detailProvisional === state.detailRoom) clearDetailSheet();
+  state.detailProvisional = '';
+}
+
 function restoreConfirmedSnapshot() {
   const confirmed = state.confirmedSnapshot;
   if (confirmed) publishSnapshot(confirmed);
@@ -2702,11 +2728,7 @@ function restoreConfirmedSnapshot() {
   }
   // The open room sheet showed the unconfirmed answer: clear it unless the
   // restored snapshot holds this very room.
-  if (state.detailRoom && confirmed?.detailKey !== state.detailRoom) {
-    state.detailData = null;
-    const [building, room] = splitDetailRoom(state.detailRoom);
-    showRoomDetail(building, room);
-  }
+  if (state.detailRoom && confirmed?.detailKey !== state.detailRoom) clearDetailSheet();
   if (confirmed) renderSnapshot();
 }
 
@@ -2720,6 +2742,8 @@ async function refresh({coherenceRetry = false, revalidate = false, confirm = fa
   // loaded, or the server itself (400 window_ended) on the fallback path.
   const invalid = reliability.validateQuery(query, draftNowAt());
   if (invalid) {
+    // Master keeps the last server-backed screen here; so must an unconfirmed one.
+    rollbackProvisional();
     state.requestState = query.until && !query.at && invalid.includes('after') ? 'window-ended' : 'invalid';
     state.requestError = state.requestState === 'window-ended' ? 'This requested window has ended. Choose a later end time or clear the window.' : invalid;
     setText('query-error', state.requestError);
@@ -2783,7 +2807,9 @@ async function refresh({coherenceRetry = false, revalidate = false, confirm = fa
         // liveAt: when a network refresh last confirmed this version (local
         // answers inherit it; they never extend their own eligibility).
         const liveAt = live ? Date.now() : local ? previous.liveAt : null;
-        const raw = { buildings: buildings.data, available: available.data, roster: roster.data, heatmap: heatmap?.data || null };
+        // A heatmap from another schedule version is unavailable, whatever its counts.
+        const heatmapData = heatmap && (!meta.version || heatmap.version === meta.version) ? heatmap.data : null;
+        const raw = { buildings: buildings.data, available: available.data, roster: roster.data, heatmap: heatmapData };
         const viewKey = JSON.stringify([reliability.queryParams(query, true).toString(), detailKey, buildingKey]);
         const signature = snapshotSignature([meta.context, meta.offline, info.data, raw.buildings, raw.available, raw.roster, detail?.data || null, raw.heatmap]);
         if (confirm && previous?.provisional && previous.viewKey === viewKey && previous.signature === signature) {
@@ -2801,10 +2827,14 @@ async function refresh({coherenceRetry = false, revalidate = false, confirm = fa
           // the server serves (e.g. a same-version re-export). Replace it.
           invalidateLocalSchedule();
         }
-        const snapshot = {query, meta, liveAt, provisional: local, signature, viewKey, raw, freeAllDay: state.freeAllDay, acceptedAt:Date.now(), info:info.data, infoFetchedAt:info.fetchedAt, detailKey, detail:detail?.data || null, buildingKey, heatmap:heatmap && (!meta.version || heatmap.version === meta.version) ? heatmap.data : null};
+        const snapshot = {query, meta, liveAt, provisional: local, signature, viewKey, raw, freeAllDay: state.freeAllDay, acceptedAt:Date.now(), info:info.data, infoFetchedAt:info.fetchedAt, detailKey, detail:detail?.data || null, buildingKey, heatmap:heatmapData};
         // Publish caches only after the entire generation and context have passed.
         publishSnapshot(snapshot);
-        if (!local) state.confirmedSnapshot = snapshot;
+        if (!local) {
+          state.confirmedSnapshot = snapshot;
+          // renderSnapshot below draws the server's answer for this room.
+          if (detailKey && detailKey === state.detailProvisional) state.detailProvisional = '';
+        }
         state.requestState = meta.offline ? 'offline' : !meta.verified ? 'unverified' : roster.data.length ? 'success' : 'empty';
         renderSnapshot();
         if (live) syncLocalSchedule(meta.version);
@@ -2822,7 +2852,7 @@ async function refresh({coherenceRetry = false, revalidate = false, confirm = fa
       if (error.kind === 'inconsistent' && !coherenceRetry) return refresh({coherenceRetry:true, confirm});
       // A failed confirmation must not leave an unconfirmed answer standing:
       // fall back to the last server-backed snapshot, as master would show.
-      if (state.snapshot?.provisional) restoreConfirmedSnapshot();
+      rollbackProvisional();
       state.requestState = error.kind || (navigator.onLine === false ? 'offline' : 'error');
       state.requestError = error.message || 'Could not load the schedule. Please retry.';
       if (['invalid', 'window-ended'].includes(state.requestState)) setText('query-error', state.requestError);

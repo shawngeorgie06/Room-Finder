@@ -287,6 +287,68 @@ test('local engine: a room the server no longer has is fully cleared after the l
   expect(room.room).toBeTruthy();
 });
 
+test('local engine: a window that ends during a retried confirmation still rolls back', async ({ page, appURL }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
+  const confirmed = await page.evaluate(() => [state.snapshot.query.until, state.allRoomsCache.length]);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  // The confirmation sees mixed versions (an upload racing it), so it retries…
+  await page.route('**/api/schedule-info', async route => {
+    await gate;
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), 'x-schedule-version': 'racing-upload' } });
+  });
+  await page.evaluate(() => { state.query = Object.freeze({ ...state.query, until: '13:30' }); refresh(); });
+  await expect.poll(() => page.evaluate(() => state.snapshot.provisional)).toBe(true);
+  // …and by the retry the window has ended on the server clock.
+  await page.clock.setFixedTime(new Date('2026-10-05T17:45:00Z'));
+  release();
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'window-ended');
+  expect(await page.evaluate(() => [state.snapshot.query.until, state.allRoomsCache.length, state.snapshot.provisional])).toEqual([...confirmed, false]);
+});
+
+test('local engine: a removed room shows Schedule unavailable when the fallback also fails, and Retry scrolls it', async ({ page, appURL }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
+  let failing = true;
+  await page.route('**/api/room/schedule*', route => failing ? route.fulfill({ status: 404, json: { error: 'Room not found in the active schedule' } }) : route.fallback());
+  await page.route('**/api/rooms/all*', route => failing ? route.fulfill({ status: 503, json: { error: 'Unavailable' } }) : route.fallback());
+  const key = await page.evaluate(() => { const r = state.allRoomsCache.find(x => !x.empty) || state.allRoomsCache[0]; openRoomDetail(r.building, r.room); return `${r.building}-${r.room}`; });
+  await expect(page.locator('#rds-status')).toHaveText('Schedule unavailable');
+  expect(await page.evaluate(() => [state.detailData, document.getElementById('rds-timeline').childElementCount,
+    document.getElementById('room-free-window').classList.contains('hidden'), detailScrolledFor])).toEqual([null, 0, true, '']);
+  failing = false;
+  await page.evaluate(() => refresh());
+  await expect(page.locator('#rds-status')).not.toHaveText('Schedule unavailable');
+  expect(await page.evaluate(() => detailScrolledFor)).toBe(key);
+});
+
+test('local engine: a heatmap from another schedule version is unavailable even with equal counts', async ({ page, appURL }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
+  await page.route('**/api/heatmap*', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), 'x-schedule-version': 'other-version' } });
+  });
+  await page.evaluate(() => openBuildingPanel(state.buildingsData[0]));
+  await expect.poll(() => page.evaluate(() => state.snapshot.provisional)).toBe(false);
+  await expect(page.locator('#panel-heatmap')).toHaveText('Weekly schedule unavailable.');
+});
+
+test('local engine: a room answer that differs from the copy drops the copy', async ({ page, appURL }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
+  await page.route('**/api/room/schedule*', async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({ response, json: { ...body, capacity: 999 } });
+  });
+  await page.evaluate(() => { const r = state.allRoomsCache[0]; return openRoomDetail(r.building, r.room); });
+  await expect(page.locator('#rds-capacity')).toContainText('999');
+  expect(await page.evaluate(() => [localSchedule.index, localEligible()])).toEqual([null, false]);
+});
+
 test('local engine: when the server agrees nothing is redrawn or re-downloaded', async ({ page, appURL }) => {
   await page.goto(appURL + '?view=rooms');
   await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
