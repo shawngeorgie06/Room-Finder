@@ -56,6 +56,24 @@
   function failure(kind, message, status) {
     return Object.assign(new Error(message), { kind, status });
   }
+  /** Map an HTTP error answer (status + JSON problem) to the app's failure kinds. */
+  function httpFailure(url, status, problem = {}) {
+    if (problem.error_code === 'window_ended') return failure('window-ended', 'This requested window has ended. Choose a later end time or clear the window.', status);
+    if (problem.error_code === 'duration_exceeds_day') return failure('invalid', 'This duration extends past midnight. Choose a shorter duration or an earlier start time in the filters.', status);
+    if (problem.error_code === 'invalid_window') return failure('invalid', 'This window is not valid. Edit the start time, end time, or duration in the filters; the window must end on the same day.', status);
+    if ([400,404,413,422].includes(status)) {
+      const diagnostic = typeof problem.error === 'string' && problem.error.trim()
+        ? problem.error.slice(0,600) : `Request could not be accepted (${status}). Check the file or selected semester.`;
+      return failure('validation', diagnostic, status);
+    }
+    const message = status === 401 ? 'Password not accepted. Enter the upload password and retry.' :
+      status === 503 ? (/^\/api\/(?:upload|export)-schedule(?:\?|$)/.test(url)
+        ? 'This service is unavailable. Upload/export requires a configured upload password; contact the administrator, then retry.'
+        : 'The schedule service is temporarily unavailable. Please retry shortly.') :
+      status === 429 ? 'Too many requests. Wait a moment, then retry.' :
+      `Request failed (${status}). Please retry.`;
+    return failure(status === 401 ? 'permission-denied' : 'error', message, status);
+  }
   async function request(url, options = {}) {
     const { fetchImpl = globalThis.fetch, timeoutMs = 12000, signal, responseType = 'json', ...init } = options;
     const controller = new AbortController();
@@ -72,21 +90,7 @@
         if (!response.ok) {
           let problem = {};
           try { problem = await response.json(); } catch (_) { /* bounded by the same timeout */ }
-          if (problem.error_code === 'window_ended') throw failure('window-ended', 'This requested window has ended. Choose a later end time or clear the window.', response.status);
-          if (problem.error_code === 'duration_exceeds_day') throw failure('invalid', 'This duration extends past midnight. Choose a shorter duration or an earlier start time in the filters.', response.status);
-          if (problem.error_code === 'invalid_window') throw failure('invalid', 'This window is not valid. Edit the start time, end time, or duration in the filters; the window must end on the same day.', response.status);
-          if ([400,404,413,422].includes(response.status)) {
-            const diagnostic = typeof problem.error === 'string' && problem.error.trim()
-              ? problem.error.slice(0,600) : `Request could not be accepted (${response.status}). Check the file or selected semester.`;
-            throw failure('validation', diagnostic, response.status);
-          }
-          const message = response.status === 401 ? 'Password not accepted. Enter the upload password and retry.' :
-            response.status === 503 ? (/^\/api\/(?:upload|export)-schedule(?:\?|$)/.test(url)
-              ? 'This service is unavailable. Upload/export requires a configured upload password; contact the administrator, then retry.'
-              : 'The schedule service is temporarily unavailable. Please retry shortly.') :
-            response.status === 429 ? 'Too many requests. Wait a moment, then retry.' :
-            `Request failed (${response.status}). Please retry.`;
-          throw failure(response.status === 401 ? 'permission-denied' : 'error', message, response.status);
+          throw httpFailure(url, response.status, problem);
         }
         const data = responseType === 'blob' ? await response.blob() : await response.json();
         const get = name => response.headers.get(name);
@@ -137,5 +141,5 @@
       commit(ticket, write) { if (active !== ticket || ticket.signal.aborted) return false; write(); return true; },
     };
   }
-  return { readQuery, queryParams, validateQuery, campusTime, contextLabel, request, snapshotMetadata, createGeneration };
+  return { readQuery, queryParams, validateQuery, campusTime, contextLabel, request, httpFailure, snapshotMetadata, createGeneration };
 });

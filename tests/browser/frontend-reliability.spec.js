@@ -37,6 +37,8 @@ async function contract(page, options = {}) {
     } else if (url.pathname === '/api/schedule-info') data = { semester: 'Fall 2026', status: 'current', has_classes_today: true, weekday: 'Monday', entries: 3, buildings: 2, rooms: 3, schedule_version: options.version || 'v1' };
     else if (url.pathname === '/api/heatmap') data = { days: [], hours: [], total_rooms: 2 };
     else if (url.pathname === '/api/terms') data = [{term:202690,semester:'Fall 2026',filename:'Course_Schedule_202690.csv',active:true}];
+    // The contract stubs individual endpoints, so keep the app on that path.
+    else if (url.pathname === '/api/schedule-data') return route.fulfill({ status: 404, json: { error: 'Not found.' } });
     else return route.fallback();
     const headers = {
       'X-Query-Day': url.searchParams.get('day') || 'Monday', 'X-Query-Time': url.searchParams.get('at') || '13:00',
@@ -47,6 +49,11 @@ async function contract(page, options = {}) {
     await route.fulfill({ json: data, headers });
   });
   return calls;
+}
+// Simulates a server without /api/schedule-data: every answer is a network
+// request, which is the path these endpoint-failure tests exercise.
+async function withoutLocalEngine(page) {
+  await page.route('**/api/schedule-data', route => route.fulfill({ status: 404, json: { error: 'Not found.' } }));
 }
 async function ready(page, appURL, query = '?view=rooms') {
   await page.goto(appURL + query);
@@ -211,6 +218,54 @@ test('the time marker says Last known for an offline replay', async ({ page, app
   await contract(page, { offline: true });
   await page.goto(appURL + '?view=rooms&room=CKB-G-08');
   await expect(page.locator('#rds-list [data-now-marker]')).toContainText('Last known · 1:00 PM');
+});
+
+test('local engine: filters, buildings, rooms and heatmaps answer without requests', async ({ page, appURL }) => {
+  const calls = [];
+  page.on('request', r => { const u = new URL(r.url()); if (u.pathname.startsWith('/api/')) calls.push(u.pathname); });
+  await page.goto(appURL + '?view=rooms');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  expect(calls.sort()).toEqual(['/api/schedule-data', '/api/schedule-info']);
+  calls.length = 0;
+  await page.evaluate(async () => {
+    state.query = Object.freeze({ ...state.query, day: 'Tuesday', at: '10:30', for: 60 });
+    await refresh();
+    openBuildingPanel(state.buildingsData[0]);
+    await state.pendingRefresh?.promise;
+    const room = state.allRoomsCache[0];
+    await openRoomDetail(room.building, room.room);
+  });
+  await expect(page.locator('#panel-heatmap .heatmap-cell').first()).toBeAttached();
+  await expect(page.locator('#rds-status')).not.toContainText(/loading/i);
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  await expect(page.locator('#query-context')).toContainText('Preview · Tuesday · 10:30 AM ET');
+  expect(calls).toEqual([]);
+});
+
+test('local engine: the scheduled refresh revalidates with one conditional request', async ({ page, appURL }) => {
+  const seen = [];
+  page.on('response', r => { const u = new URL(r.url()); if (u.pathname === '/api/schedule-data') seen.push(r.status()); });
+  await page.goto(appURL + '?view=rooms');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  // The page clock is frozen in tests, so observe the revalidation directly.
+  const revalidated = await page.evaluate(async () => {
+    const index = localSchedule.index;
+    localSchedule.validatedAt = 0;
+    await scheduledRefresh();
+    return { sameIndex: localSchedule.index === index, validated: localSchedule.validatedAt > 0, state: state.requestState };
+  });
+  expect(seen.length).toBe(2);
+  // The unchanged schedule (same version) is kept, not downloaded and re-parsed.
+  expect(revalidated).toEqual({ sameIndex: true, validated: true, state: 'success' });
+});
+
+test('local engine: an ended window still shows Edit filters without a request', async ({ page, appURL }) => {
+  await page.goto(appURL + '?view=rooms&until=14:00');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  await page.clock.setFixedTime(new Date('2026-10-05T18:05:00Z'));
+  await page.evaluate(() => refresh());
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'window-ended');
+  await expect(page.locator('#data-edit-query')).toBeVisible();
 });
 
 test('success then HTTP failure retains previous results and timestamp with visible Retry', async ({ page, appURL }) => {
@@ -728,6 +783,7 @@ for (const path of ['client-ended','server-ended','invalid-deep-link']) {
 test('F4 changing buildings clears old heatmap when refresh fails', async ({page,appURL}) => {
   let fail = false;
   await page.route('**/api/**', route => fail ? route.fulfill({status:503,json:{error:'down'}}) : route.fallback());
+  await withoutLocalEngine(page);
   await ready(page,appURL);
   await page.evaluate(() => openBuildingPanel(state.buildingsData.find(b=>b.building === 'CAB')));
   await expect(page.locator('#panel-heatmap .heatmap-cell').first()).toBeAttached();
@@ -740,6 +796,7 @@ test('F4 changing buildings clears old heatmap when refresh fails', async ({page
 
 test('F4 optional heatmap404 does not discard availability refresh', async ({page,appURL}) => {
   await page.route('**/api/heatmap*', route => route.fulfill({status:404,json:{error:'unavailable'}}));
+  await withoutLocalEngine(page);
   await ready(page,appURL);
   await page.evaluate(() => openBuildingPanel(state.buildingsData.find(b=>b.building === 'CKB')));
   await expect.poll(() => page.evaluate(() => state.snapshot.buildingKey)).toBe('CKB');

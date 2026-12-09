@@ -415,6 +415,7 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # schedule exports are ~2 MB; 10 MB is gene
 # the upload endpoint and only for the Banner origin.
 BANNER_ORIGIN = 'https://generalssb-prod.ec.njit.edu'
 UPLOAD_ENDPOINT = '/api/upload-schedule'
+SCHEDULE_DATA_ENDPOINT = '/api/schedule-data'
 PROTECTED_ENDPOINTS = {UPLOAD_ENDPOINT, '/api/export-schedule', '/admin/visits'}
 ANALYTICS_PREFERENCE_ENDPOINT = '/privacy/analytics'
 ANALYTICS_OPT_OUT_COOKIE = 'room_finder_analytics'
@@ -594,7 +595,7 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
 
     @app.before_request
     def prepare_availability_context():
-        if request.path not in availability_paths | {'/api/schedule-info', '/api/heatmap', '/api/terms'}:
+        if request.path not in availability_paths | {'/api/schedule-info', '/api/heatmap', '/api/terms', SCHEDULE_DATA_ENDPOINT}:
             return
         with _schedule_lock:
             if auto_loaded:
@@ -889,6 +890,61 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
             'weekday':           list(DAY_NAMES)[weekday].title(),
             'next_free_window':  next_free_window,
         })
+
+    schedule_data_cache = {}
+
+    def _schedule_data_body(state):
+        """Compact, content-addressed copy of the active schedule for the browser engine.
+
+        Everything the availability APIs derive comes from these fields, so
+        static/engine.js can answer rooms/buildings/detail/heatmap locally with
+        identical output. Repeated course/title/instructor text is interned.
+        """
+        cached = schedule_data_cache.get(state.version)
+        if cached is not None:
+            return cached
+        strings, string_ids = [], {}
+
+        def intern(value):
+            value = value or ''
+            if value not in string_ids:
+                string_ids[value] = len(strings)
+                strings.append(value)
+            return string_ids[value]
+
+        by_room = {}
+        for entry in state.entries:
+            by_room.setdefault((entry['building'], entry['room']), []).append(entry)
+        rooms = []
+        for (building, room), entries in sorted(by_room.items()):
+            capacity = max((e['capacity'] for e in entries if e.get('capacity') is not None), default=None)
+            meta = registry.enrich_room({'building': building, 'room': room, 'capacity': capacity})
+            for key in ('building', 'room', 'capacity'):
+                meta.pop(key, None)
+            classes = [[
+                sum(1 << day for day in set(e['days'])),
+                e['time_start'].hour * 60 + e['time_start'].minute,
+                e['time_end'].hour * 60 + e['time_end'].minute,
+                intern(e.get('course', '')), intern(e.get('title', '')), intern(e.get('instructor', '')),
+            ] for e in entries]
+            rooms.append([building, room, capacity, meta, classes])
+        buildings = [registry.enrich_building({'building': code})['building_metadata']
+                     for code in sorted({b for b, _ in by_room})]
+        body = json.dumps({
+            'format': 1, 'version': state.version, 'strings': strings,
+            'building_codes': sorted({b for b, _ in by_room}), 'buildings': buildings, 'rooms': rooms,
+        }, separators=(',', ':'))
+        schedule_data_cache.clear()  # one active schedule; drop superseded bodies
+        schedule_data_cache[state.version] = body
+        return body
+
+    @app.route(SCHEDULE_DATA_ENDPOINT)
+    def schedule_data_api():
+        response = Response(_schedule_data_body(g.schedule_snapshot), mimetype='application/json')
+        # Always revalidate; the ETag makes an unchanged schedule a tiny 304.
+        response.set_etag(g.schedule_version)
+        response.headers['Cache-Control'] = 'no-cache'
+        return response.make_conditional(request)
 
     @app.route("/api/heatmap")
     def heatmap_api():

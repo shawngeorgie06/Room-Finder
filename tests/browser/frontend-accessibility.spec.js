@@ -156,6 +156,8 @@ test('one active announcement region and no chatter for unchanged periodic refre
 test('new building heatmap is Loading while its request is pending',async({page,appURL})=>{
   let release;const held=new Promise(resolve=>release=resolve);
   await page.route('**/api/heatmap*',async route=>{await held;await route.fallback();});
+  // Network path: without the local engine the heatmap is a real request.
+  await page.route('**/api/schedule-data',route=>route.fulfill({status:404,json:{error:'Not found.'}}));
   await ready(page,appURL,'?view=dashboard');
   await page.locator('#buildings-grid button').filter({hasText:'CKB'}).click();
   await expect(page.locator('#panel-heatmap')).toHaveText('Loading weekly schedule…');

@@ -1769,7 +1769,7 @@ async function uploadSchedule() {
     const {data} = await reliability.request('/api/upload-schedule', {method:'POST',body:form,timeoutMs:120000});
     clearFileSelection();
     showUploadStatus('success', `Schedule loaded — ${data.entries?.toLocaleString() || 0} entries. Refreshing availability…`);
-    await refresh();
+    await refresh({ revalidate: true });
     await loadExportTerms().catch(() => {});
   } catch (error) {
     const uncertain = ['timeout','offline'].includes(error.kind) || [502,504].includes(error.status) || (error.kind === 'error' && !error.status);
@@ -1978,7 +1978,9 @@ async function loadRoomDetail(key, building, room) {
   params.set('building', building);
   params.set('room', room);
   try {
-    const packet = await reliability.request(`/api/room/schedule?${params}`, { signal: controller.signal });
+    const packet = localScheduleFresh() && localSchedule.version === snapshot.meta.version
+      ? localPacket('/api/room/schedule', params, localClock())
+      : await reliability.request(`/api/room/schedule?${params}`, { signal: controller.signal });
     if (controller.signal.aborted || state.detailRoom !== key) return;
     const meta = reliability.snapshotMetadata([packet]);
     const shown = state.snapshot;
@@ -2556,7 +2558,82 @@ function renderSnapshot() {
   renderDataStatus();
 }
 
-async function refresh({coherenceRetry = false} = {}) {
+// ── Local availability engine ────────────────────────────────────────────────
+// /api/schedule-data is the whole active schedule (~30 KB compressed). With it
+// loaded, static/engine.js answers rooms/buildings/detail/heatmap in the
+// browser exactly like the server (tests/test_engine_parity.py), so filter
+// changes and taps need no network. The copy is revalidated (an ETag 304) at
+// most once a minute and on every scheduled refresh. Anything unusual —
+// offline replay, version mismatch, old server — falls back to the per-endpoint
+// requests, which keep their existing offline and coherence semantics.
+const LOCAL_SCHEDULE_FRESH_MS = 60_000;
+const localSchedule = { index: null, version: null, info: null, fetchedAt: null, validatedAt: 0,
+  clockOffsetMs: 0, retryAfter: 0, pending: null };
+
+function localScheduleFresh() {
+  return Boolean(localSchedule.index && Date.now() - localSchedule.validatedAt < LOCAL_SCHEDULE_FRESH_MS);
+}
+
+function ensureLocalSchedule({ revalidate = false } = {}) {
+  if (!window.RoomFinderEngine || Date.now() < localSchedule.retryAfter) return Promise.resolve(null);
+  if (!revalidate && localScheduleFresh()) return Promise.resolve(localSchedule);
+  localSchedule.pending ||= loadLocalSchedule().catch(() => null).finally(() => { localSchedule.pending = null; });
+  return localSchedule.pending;
+}
+
+async function loadLocalSchedule() {
+  const started = Date.now();
+  const [response, info] = await Promise.all([
+    fetch('/api/schedule-data', { cache: 'no-cache', signal: AbortSignal.timeout?.(12000) }),
+    reliability.request('/api/schedule-info'),
+  ]);
+  if (response.status === 404) { localSchedule.retryAfter = Date.now() + 10 * 60_000; return null; }
+  const version = response.headers.get('X-Schedule-Version');
+  // A service-worker replay is a last-known copy: let the per-endpoint path
+  // label it offline rather than presenting it as live.
+  if (!response.ok || !version || response.headers.get('X-Room-Finder-Cache') === 'offline' ||
+      info.cache === 'offline' || info.version !== version) {
+    response.body?.cancel?.().catch?.(() => {});
+    return null;
+  }
+  if (version !== localSchedule.version || !localSchedule.index) {
+    const data = await response.json();
+    if (data.version !== version) return null;
+    localSchedule.index = RoomFinderEngine.build(data);
+    localSchedule.version = version;
+  } else {
+    response.body?.cancel?.().catch?.(() => {});
+  }
+  // "Now" follows the server's clock (as server answers did) when the device
+  // is slightly off. A large gap means a stale/cached Date header, not skew.
+  const serverDate = Date.parse(response.headers.get('Date') || '');
+  const offset = serverDate - (started + Date.now()) / 2;
+  localSchedule.clockOffsetMs = Number.isFinite(offset) && Math.abs(offset) <= 15 * 60_000 ? offset : 0;
+  localSchedule.info = info;
+  localSchedule.validatedAt = Date.now();
+  localSchedule.fetchedAt = new Date().toISOString();
+  return localSchedule;
+}
+
+/** One campus clock reading, shared by every packet of a refresh so they agree. */
+function localClock() {
+  const now = reliability.campusTime(new Date(Date.now() + localSchedule.clockOffsetMs));
+  return { weekday: RoomFinderEngine.DAY_NAMES.indexOf(now.day),
+    nowMin: Number(now.at.slice(0, 2)) * 60 + Number(now.at.slice(3)) };
+}
+
+/** A reliability.request()-shaped packet answered by the local engine. */
+function localPacket(path, params, clock) {
+  try {
+    const { data, context } = RoomFinderEngine.answer(localSchedule.index, path, new URLSearchParams(params), clock);
+    return { data, context, filename: '', fetchedAt: localSchedule.fetchedAt, cache: 'network', version: localSchedule.version };
+  } catch (error) {
+    if (error.status) throw reliability.httpFailure(path, error.status, error.problem);
+    throw error;
+  }
+}
+
+async function refresh({coherenceRetry = false, revalidate = false} = {}) {
   const query = Object.freeze({ ...state.query });
   const key = reliability.queryParams(query).toString();
   const ticket = refreshGeneration.begin(key);
@@ -2578,7 +2655,12 @@ async function refresh({coherenceRetry = false} = {}) {
   const load = async () => {
     try {
       const params = reliability.queryParams(query), filtered = reliability.queryParams(query, true);
-      const get = (path, qs = params) => reliability.request(path + (qs.toString() ? '?' + qs : ''), { signal: ticket.signal });
+      const local = await ensureLocalSchedule({ revalidate: revalidate || coherenceRetry });
+      if (!refreshGeneration.current(ticket)) return;
+      const clock = local && localClock();
+      const get = (path, qs = params) => local
+        ? (path === '/api/schedule-info' ? Promise.resolve(local.info) : Promise.resolve().then(() => localPacket(path, qs, clock)))
+        : reliability.request(path + (qs.toString() ? '?' + qs : ''), { signal: ticket.signal });
       const detailParams = new URLSearchParams(params);
       if (detailKey) { const [building, room] = splitDetailRoom(detailKey); detailParams.set('building', building); detailParams.set('room', room); }
       const heatmapParams = new URLSearchParams({building:buildingKey});
@@ -2636,7 +2718,7 @@ async function refresh({coherenceRetry = false} = {}) {
 
 async function scheduledRefresh() {
   if (['window-ended', 'invalid'].includes(state.requestState)) return;
-  await refresh();
+  await refresh({ revalidate: true });
   nextRefreshAt = Date.now() + REFRESH_INTERVAL_MS;
 }
 

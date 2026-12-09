@@ -3,12 +3,13 @@
  * participate. Private routes and third-party map tiles stay network-only.
  * Home/API: network-first; assets: cache-first. Never renew replay timestamps.
  */
-const CACHE_VERSION = 'room-finder-v15-603bbc9e8e37f927a874e01293677c687853696574c00566021bac92be797f9f';
+const CACHE_VERSION = 'room-finder-v15-ad14a14f780f7e405941b8a2256372d955667120c7feee8456571196fd42e2c9';
 const FETCH_TIMEOUT_MS = 8000;
 const PRECACHE = [
   '/',
   '/static/tailwind.css',
   '/static/reliability.js',
+  '/static/engine.js',
   '/static/map.js',
   '/static/app.js',
   '/static/manifest.json',
@@ -48,6 +49,7 @@ const API_QUERY = new Map([
   ['/api/heatmap', new Set(['building'])],
   ['/api/terms', new Set()],
   ['/api/schedule-info', new Set()],
+  ['/api/schedule-data', new Set()],
 ]);
 const AUTH_HEADERS = [
   'Authorization', 'Proxy-Authorization', 'X-Upload-Password', 'X-Admin-Password',
