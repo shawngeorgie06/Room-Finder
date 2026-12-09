@@ -1941,10 +1941,50 @@ function openRoomDetail(building, room) {
   if (changed || state.detailRoom !== key || !state.detailData) {
     state.detailRoom = key;
     state.detailData = null;
+    detailScrolledFor = '';
     showRoomDetail(building, room);
   }
   syncURL();
-  return refresh();
+  return loadRoomDetail(key, building, room);
+}
+
+// Opening a room only needs that room's schedule. A full refresh() re-fetches
+// every list and re-renders the whole app, which made each tap feel sluggish.
+// The room-only answer is accepted when it describes the same schedule version
+// and query context as the snapshot on screen; anything else falls back to a
+// coherent full refresh.
+let detailController = null;
+async function loadRoomDetail(key, building, room) {
+  const snapshot = state.snapshot;
+  const queryKey = reliability.queryParams(state.query).toString();
+  const sameQuery = snapshot && reliability.queryParams(snapshot.query).toString() === queryKey;
+  // refresh() owns validation (an ended window must show Edit filters) and
+  // every case where the on-screen snapshot cannot vouch for this answer.
+  if (!sameQuery || reliability.validateQuery(state.query) || snapshot.meta.offline || !snapshot.meta.verified ||
+      state.pendingRefresh || !['success', 'empty'].includes(state.requestState)) return refresh();
+  detailController?.abort();
+  const controller = detailController = new AbortController();
+  const params = reliability.queryParams(snapshot.query);
+  params.set('building', building);
+  params.set('room', room);
+  try {
+    const packet = await reliability.request(`/api/room/schedule?${params}`, { signal: controller.signal });
+    if (controller.signal.aborted || state.detailRoom !== key) return;
+    const meta = reliability.snapshotMetadata([packet]);
+    const shown = state.snapshot, ctx = shown?.meta.context;
+    const coherent = shown === snapshot && !meta.offline && meta.verified && meta.version === shown.meta.version &&
+      meta.context?.day === ctx?.day && meta.context?.preview === ctx?.preview && Array.isArray(packet.data?.classes);
+    if (!coherent) return refresh();
+    // Later snapshot renders keep showing this room without another request.
+    state.snapshot = { ...shown, detailKey: key, detail: packet.data };
+    state.detailData = packet.data;
+    renderRoomDetail(packet.data);
+  } catch (error) {
+    if (error.kind === 'cancelled' || controller.signal.aborted || state.detailRoom !== key) return;
+    return refresh();
+  } finally {
+    if (detailController === controller) detailController = null;
+  }
 }
 
 function closeRoomDetail() {
@@ -1955,6 +1995,7 @@ function closeRoomDetail() {
   const fwEl = $('room-free-window');
   if (fwEl) fwEl.classList.add('hidden');
   state.detailRoom = '';
+  detailController?.abort();
   overlays.close('room-detail-sheet');
   syncURL();
 }
@@ -2023,17 +2064,49 @@ function renderRoomDetail(data) {
   if (list) {
     list.replaceChildren();
     if (!data.classes.length) list.appendChild(textElement('div', `No recurring classes scheduled for this room on ${data.weekday}. Room access is not guaranteed.`, 'padding:24px;color:var(--muted);font-size:14px'));
-    data.classes.forEach(cls => {
-      const row = textElement('div', '', 'padding:12px 14px;background:var(--raised);border:1px solid var(--hairline-soft);border-radius:2px');
+    const nowMin = Number.isFinite(data.now_min) ? data.now_min : null;
+    // The "Now" marker sits before the first class that has not ended yet,
+    // so the sheet can open on the selected time instead of 8 AM.
+    const nowIndex = nowMin === null ? -1 : data.classes.findIndex(cls => cls.is_current || cls.end_min > nowMin);
+    const insertNow = nowMin !== null && data.classes.length > 0;
+    data.classes.forEach((cls, i) => {
+      if (insertNow && i === nowIndex) list.appendChild(detailNowMarker(nowMin));
+      const past = nowMin !== null && !cls.is_current && cls.end_min <= nowMin;
+      const row = textElement('div', '', `padding:12px 14px;background:var(--raised);border:1px solid ${cls.is_current ? 'rgba(255,113,102,0.45)' : 'var(--hairline-soft)'};border-radius:2px${past ? ';opacity:0.55' : ''}`);
+      if (past) row.dataset.past = 'true';
       row.appendChild(textElement('div', cls.is_current ? 'In session at selected time' : 'Scheduled class', `font-size:11px;color:${cls.is_current ? 'var(--busy)' : 'var(--muted)'}`));
       row.appendChild(textElement('div', `${minToTime(cls.start_min)} – ${minToTime(cls.end_min)} ET`, 'font-size:14px;color:var(--text);margin-top:4px'));
       if (cls.course || cls.title) row.appendChild(textElement('div', [cls.course, cls.title].filter(Boolean).join(' · '), 'font-size:13px;color:var(--text);margin-top:4px;overflow-wrap:anywhere'));
       if (cls.instructor) row.appendChild(textElement('div', cls.instructor, 'font-size:12px;color:var(--muted);margin-top:4px'));
       list.appendChild(row);
     });
+    if (insertNow && nowIndex === -1) list.appendChild(detailNowMarker(nowMin));
   }
   setText('room-free-window-text', nextAvailabilityText(data));
   $('room-free-window')?.classList.remove('hidden');
+  scrollDetailToNow();
+}
+
+function detailNowMarker(nowMin) {
+  const marker = textElement('div', '', 'display:flex;align-items:center;gap:8px;padding:2px 0');
+  marker.dataset.nowMarker = 'true';
+  marker.appendChild(textElement('span', `${state.snapshot?.meta.context?.preview ? 'Selected time' : 'Now'} · ${minToTime(nowMin)}`,
+    'font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:var(--free);white-space:nowrap'));
+  marker.appendChild(textElement('span', '', 'flex:1;height:2px;background:var(--free);opacity:0.6'));
+  return marker;
+}
+
+// Jump (not animate) once per opened room; periodic refreshes must not yank
+// the list back while someone is reading it.
+let detailScrolledFor = '';
+function scrollDetailToNow() {
+  if (!state.detailRoom || detailScrolledFor === state.detailRoom) return;
+  const scroller = $('rds-scroll');
+  if (!scroller) return;
+  const marker = scroller.querySelector('[data-now-marker]');
+  detailScrolledFor = state.detailRoom;
+  // #rds-scroll is position:relative, so offsetTop is already scroller-relative.
+  scroller.scrollTop = marker ? Math.max(0, marker.offsetTop - 8) : 0;
 }
 
 // ── Geolocation: rank rooms by how far you have to walk ─────────────────────
