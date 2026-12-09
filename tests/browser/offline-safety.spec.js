@@ -320,9 +320,10 @@ test('a server error while online is an error, not an offline answer', async ({ 
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
   // The availability endpoints the refresh calls answer 503: a server
   // problem, which must not be dressed up as an offline last-known answer.
-  await page.route('**/api/**', route => route.fulfill({ status: 503, json: { error: 'down' } }));
+  await page.route('**/api/rooms/all*', route => route.fulfill({ status: 503, json: { error: 'down' } }));
   await page.evaluate(() => scheduledRefresh());
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'error');
+  await expect(page.locator('#data-status-text')).toContainText('temporarily unavailable');
   expect(await page.evaluate(() => state.snapshot.meta.offline)).toBe(false);
 });
 
