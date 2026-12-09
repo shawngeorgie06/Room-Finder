@@ -1954,26 +1954,37 @@ function openRoomDetail(building, room) {
 // and query context as the snapshot on screen; anything else falls back to a
 // coherent full refresh.
 let detailController = null;
+// Past this age the on-screen snapshot is due for a refresh anyway (the
+// timer runs every minute but can stall in a background tab).
+const SNAPSHOT_REUSE_MS = 90_000;
 async function loadRoomDetail(key, building, room) {
   const snapshot = state.snapshot;
   const queryKey = reliability.queryParams(state.query).toString();
   const sameQuery = snapshot && reliability.queryParams(snapshot.query).toString() === queryKey;
   // refresh() owns validation (an ended window must show Edit filters) and
   // every case where the on-screen snapshot cannot vouch for this answer.
-  if (!sameQuery || reliability.validateQuery(state.query) || snapshot.meta.offline || !snapshot.meta.verified ||
+  const ctx = snapshot?.meta.context;
+  if (!sameQuery || reliability.validateQuery(state.query) || snapshot.meta.offline || !snapshot.meta.verified || !ctx ||
+      Date.now() - snapshot.acceptedAt > SNAPSHOT_REUSE_MS ||
       state.pendingRefresh || !['success', 'empty'].includes(state.requestState)) return refresh();
   detailController?.abort();
   const controller = detailController = new AbortController();
   const params = reliability.queryParams(snapshot.query);
+  // A live snapshot was answered for one exact minute. Ask for the room at
+  // that same day and minute so the sheet never mixes two moments; the
+  // server then labels it a preview, which is expected for this pin only.
+  const pinned = !ctx.preview;
+  if (pinned) { params.set('day', ctx.day); params.set('at', ctx.at); }
   params.set('building', building);
   params.set('room', room);
   try {
     const packet = await reliability.request(`/api/room/schedule?${params}`, { signal: controller.signal });
     if (controller.signal.aborted || state.detailRoom !== key) return;
     const meta = reliability.snapshotMetadata([packet]);
-    const shown = state.snapshot, ctx = shown?.meta.context;
+    const shown = state.snapshot;
     const coherent = shown === snapshot && !meta.offline && meta.verified && meta.version === shown.meta.version &&
-      meta.context?.day === ctx?.day && meta.context?.preview === ctx?.preview && Array.isArray(packet.data?.classes);
+      meta.context?.day === ctx.day && meta.context?.at === ctx.at && meta.context?.timezone === ctx.timezone &&
+      meta.context?.preview === (pinned || ctx.preview) && Array.isArray(packet.data?.classes);
     if (!coherent) return refresh();
     // Later snapshot renders keep showing this room without another request.
     state.snapshot = { ...shown, detailKey: key, detail: packet.data };
@@ -2090,7 +2101,9 @@ function renderRoomDetail(data) {
 function detailNowMarker(nowMin) {
   const marker = textElement('div', '', 'display:flex;align-items:center;gap:8px;padding:2px 0');
   marker.dataset.nowMarker = 'true';
-  marker.appendChild(textElement('span', `${state.snapshot?.meta.context?.preview ? 'Selected time' : 'Now'} · ${minToTime(nowMin)}`,
+  const meta = state.snapshot?.meta;
+  const label = meta?.context?.preview ? 'Selected time' : meta?.offline ? 'Last known' : 'Now';
+  marker.appendChild(textElement('span', `${label} · ${minToTime(nowMin)}`,
     'font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:var(--free);white-space:nowrap'));
   marker.appendChild(textElement('span', '', 'flex:1;height:2px;background:var(--free);opacity:0.6'));
   return marker;

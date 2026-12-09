@@ -144,7 +144,7 @@ test('opening a room fetches only that room and opens scrolled to the selected t
   const calls = await contract(page, { intercept: async (route, url) => {
     if (url.pathname !== '/api/room/schedule') return false;
     await route.fulfill({ json: { ...detail(rooms[1], url.searchParams), classes }, headers: {
-      'X-Query-Day': 'Monday', 'X-Query-Time': '13:00', 'X-Query-Timezone': 'America/New_York', 'X-Query-Preview': '0',
+      'X-Query-Day': 'Monday', 'X-Query-Time': '13:00', 'X-Query-Timezone': 'America/New_York', 'X-Query-Preview': '1',
       'X-Schedule-Version': 'v1', 'X-Room-Finder-Fetched-At': FETCHED, 'X-Room-Finder-Cache': 'network' } });
     return true;
   }});
@@ -155,6 +155,9 @@ test('opening a room fetches only that room and opens scrolled to the selected t
   await page.evaluate(() => openRoomDetail('CKB', 'G-08'));
   await expect(page.locator('#rds-list')).toContainText('C4');
   expect(calls.slice(before).map(u => u.pathname)).toEqual(['/api/room/schedule']);
+  // The live snapshot's minute is pinned, so the room answer is for the same moment.
+  expect(calls[before].searchParams.get('day')).toBe('Monday');
+  expect(calls[before].searchParams.get('at')).toBe('13:00');
   const marker = page.locator('#rds-list [data-now-marker]');
   await expect(marker).toContainText('Now · 1:00 PM');
   // The marker precedes the in-session class, and past classes are dimmed.
@@ -175,7 +178,7 @@ test('a room answer from a different schedule version falls back to a full coher
   const calls = await contract(page, { intercept: async (route, url) => {
     if (url.pathname !== '/api/room/schedule' || version === 'v1') return false;
     await route.fulfill({ json: detail(rooms[1], url.searchParams), headers: {
-      'X-Query-Day': 'Monday', 'X-Query-Time': '13:00', 'X-Query-Timezone': 'America/New_York', 'X-Query-Preview': '0',
+      'X-Query-Day': 'Monday', 'X-Query-Time': '13:00', 'X-Query-Timezone': 'America/New_York', 'X-Query-Preview': '1',
       'X-Schedule-Version': version, 'X-Room-Finder-Fetched-At': FETCHED, 'X-Room-Finder-Cache': 'network' } });
     return true;
   }});
@@ -185,6 +188,29 @@ test('a room answer from a different schedule version falls back to a full coher
   const before = calls.length;
   await page.evaluate(() => openRoomDetail('CKB', 'G-08'));
   await expect.poll(() => calls.slice(before).some(u => u.pathname === '/api/rooms/all')).toBe(true);
+});
+
+test('a room answer for a different minute falls back to a full coherent refresh', async ({ page, appURL }) => {
+  let shift = false;
+  const calls = await contract(page, { intercept: async (route, url) => {
+    if (url.pathname !== '/api/room/schedule' || !shift) return false;
+    await route.fulfill({ json: detail(rooms[1], url.searchParams), headers: {
+      'X-Query-Day': 'Monday', 'X-Query-Time': '13:01', 'X-Query-Timezone': 'America/New_York', 'X-Query-Preview': '1',
+      'X-Schedule-Version': 'v1', 'X-Room-Finder-Fetched-At': FETCHED, 'X-Room-Finder-Cache': 'network' } });
+    return true;
+  }});
+  await ready(page, appURL);
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  shift = true;
+  const before = calls.length;
+  await page.evaluate(() => openRoomDetail('CKB', 'G-08'));
+  await expect.poll(() => calls.slice(before).some(u => u.pathname === '/api/rooms/all')).toBe(true);
+});
+
+test('the time marker says Last known for an offline replay', async ({ page, appURL }) => {
+  await contract(page, { offline: true });
+  await page.goto(appURL + '?view=rooms&room=CKB-G-08');
+  await expect(page.locator('#rds-list [data-now-marker]')).toContainText('Last known · 1:00 PM');
 });
 
 test('success then HTTP failure retains previous results and timestamp with visible Retry', async ({ page, appURL }) => {
