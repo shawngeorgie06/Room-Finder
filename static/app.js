@@ -1967,7 +1967,7 @@ async function loadRoomDetail(key, building, room) {
   // refresh() owns validation (an ended window must show Edit filters) and
   // every case where the on-screen snapshot cannot vouch for this answer.
   const ctx = snapshot?.meta.context;
-  if (!sameQuery || reliability.validateQuery(state.query, campusNow().at) || snapshot.meta.offline || !snapshot.meta.verified || !ctx ||
+  if (!sameQuery || reliability.validateQuery(state.query, draftNowAt()) || snapshot.meta.offline || !snapshot.meta.verified || !ctx ||
       Date.now() - snapshot.acceptedAt > SNAPSHOT_REUSE_MS ||
       state.pendingRefresh || !['success', 'empty'].includes(state.requestState)) return refresh();
   detailController?.abort();
@@ -2697,7 +2697,7 @@ function redrawWithNewSchedule() {
   }, 0);
 }
 
-/** Draft-filter checks before the server clock is known can't judge "ended". */
+/** Before the server clock is known, client checks can't judge "ended". */
 function draftNowAt() {
   return localSchedule.clockKnown ? campusNow().at : '00:00';
 }
@@ -2738,14 +2738,11 @@ async function refresh({coherenceRetry = false, revalidate = false} = {}) {
   const query = Object.freeze({ ...state.query });
   const key = reliability.queryParams(query).toString();
   const ticket = refreshGeneration.begin(key);
-  // A live window is validated on the server's clock: learn it first (once;
-  // the load below reuses this attempt instead of waiting a second time).
-  let preloaded;
-  if (!localSchedule.clockKnown && window.RoomFinderEngine && query.until && !query.at) {
-    preloaded = await ensureLocalSchedule();
-    if (!refreshGeneration.current(ticket)) return;
-  }
-  const invalid = reliability.validateQuery(query, campusNow().at);
+  // Malformed queries are rejected at once. Whether a live window has *ended*
+  // is only decided here on the server clock; until it is known, the answer
+  // comes from whoever computes it on that clock — the local engine once
+  // loaded, or the server itself (400 window_ended) on the fallback path.
+  const invalid = reliability.validateQuery(query, draftNowAt());
   if (invalid) {
     state.requestState = query.until && !query.at && invalid.includes('after') ? 'window-ended' : 'invalid';
     state.requestError = state.requestState === 'window-ended' ? 'This requested window has ended. Choose a later end time or clear the window.' : invalid;
@@ -2763,8 +2760,7 @@ async function refresh({coherenceRetry = false, revalidate = false} = {}) {
   const load = async () => {
     try {
       const params = reliability.queryParams(query), filtered = reliability.queryParams(query, true);
-      const local = preloaded !== undefined && !revalidate && !coherenceRetry
-        ? preloaded : await ensureLocalSchedule({ revalidate: revalidate || coherenceRetry });
+      const local = await ensureLocalSchedule({ revalidate: revalidate || coherenceRetry });
       if (!refreshGeneration.current(ticket)) return;
       // Read once: every packet of this refresh comes from one copy and one clock.
       const clock = local && localClock(), localEtag = local ? local.etag : null;
@@ -2798,6 +2794,11 @@ async function refresh({coherenceRetry = false, revalidate = false} = {}) {
         throw Object.assign(new Error('Cached schedule uses an older format. Reconnect and retry to verify availability.'), {kind:'offline'});
       }
       refreshGeneration.commit(ticket, () => {
+        // The per-endpoint path also reveals the server clock (live answers only).
+        if (!local && !meta.offline && roster.serverTimeMs) {
+          localSchedule.clockOffsetMs = roster.serverTimeMs - Date.now();
+          localSchedule.clockKnown = true;
+        }
         const snapshot = {query, meta, localEtag, acceptedAt:Date.now(), info:info.data, infoFetchedAt:info.fetchedAt, detailKey, detail:detail?.data || null, buildingKey, heatmap:heatmap && (!meta.version || heatmap.version === meta.version) ? heatmap.data : null};
         // Publish caches only after the entire generation and context have passed.
         state.snapshot = snapshot;

@@ -45,6 +45,8 @@ async function contract(page, options = {}) {
       'X-Query-Timezone': 'America/New_York', 'X-Query-Preview': url.searchParams.has('day') || url.searchParams.has('at') ? '1' : '0',
       'X-Schedule-Version': options.version || 'v1', 'X-Room-Finder-Fetched-At': typeof options.fetchedAt === 'function' ? options.fetchedAt() : options.fetchedAt || FETCHED,
       'X-Room-Finder-Cache': options.offline ? 'offline' : 'network',
+      // Like the real server: its clock (the fixture time) at generation.
+      'X-Server-Time': String(Date.parse(FETCHED)),
     };
     await route.fulfill({ json: data, headers });
   });
@@ -708,6 +710,24 @@ test('local engine: a redraw for a newer schedule never reopens an ended window'
     return calls;
   });
   expect(reopened).toBe(0);
+});
+
+test('a device clock ahead of an older server (no schedule-data) does not end a live window', async ({ page, appURL }) => {
+  await page.clock.setFixedTime(new Date('2026-10-05T18:35:00Z')); // device 14:35, server 13:00
+  await withoutLocalEngine(page);
+  await page.goto(appURL + '?view=rooms&until=14:00');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+});
+
+test('a malformed live window is rejected without waiting for the network', async ({ page, appURL }) => {
+  await page.route('**/api/schedule-data', () => new Promise(() => {})); // never answers
+  await page.goto(appURL + '?view=rooms&until=25:00');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'invalid', { timeout: 2000 });
+});
+
+test('a live window that has ended on the server clock is still reported ended', async ({ page, appURL }) => {
+  await page.goto(appURL + '?view=rooms&until=12:30');                 // server is at 13:00
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'window-ended');
 });
 
 test('local engine: a cold live window waits for the server clock only once', async ({ page, appURL }) => {
