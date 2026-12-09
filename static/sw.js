@@ -3,7 +3,7 @@
  * participate. Private routes and third-party map tiles stay network-only.
  * Home/API: network-first; assets: cache-first. Never renew replay timestamps.
  */
-const CACHE_VERSION = 'room-finder-v15-cdc5b3d8a85128589c19fb159d45fc382d3adff125d12a02cd08e9cb99360b5a';
+const CACHE_VERSION = 'room-finder-v15-979b575ef8d76ba74893ce2035da8f83ad724fd2864d272db5bb2710837eb5d3';
 const FETCH_TIMEOUT_MS = 8000;
 const PRECACHE = [
   '/',

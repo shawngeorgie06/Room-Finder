@@ -2603,7 +2603,7 @@ function renderSnapshot() {
 // the background only when the live schedule version changes. It is never
 // cached by the service worker and never used offline.
 const LOCAL_ANSWER_MAX_AGE_MS = 90_000;
-const localSchedule = { index: null, version: null, clockOffsetMs: 0, clockKnown: false,
+const localSchedule = { index: null, version: null, clockOffsetMs: 0, clockFloorOffsetMs: 0, clockKnown: false,
   epoch: 0, pending: null, retryAfter: 0 };
 
 function localEligible() {
@@ -2649,9 +2649,15 @@ function campusNow() {
   return reliability.campusTime(new Date(Date.now() + localSchedule.clockOffsetMs));
 }
 
-/** Before the server clock is known, client checks can't judge "ended". */
+/**
+ * The time client checks judge "ended" against. Until the server clock is
+ * known it can't; after, it uses the earliest the server's time can be (its
+ * stamp was taken no later than the response arrived), so a slow response
+ * never rejects a window the server would still accept. Anything closer to
+ * the edge goes to the server, which decides.
+ */
 function draftNowAt() {
-  return localSchedule.clockKnown ? campusNow().at : '00:00';
+  return localSchedule.clockKnown ? reliability.campusTime(new Date(Date.now() + localSchedule.clockFloorOffsetMs)).at : '00:00';
 }
 
 /** One campus clock reading for a whole local refresh, so its packets agree. */
@@ -2802,6 +2808,7 @@ async function refresh({coherenceRetry = false, revalidate = false, confirm = fa
           // The server's clock: its stamp sits between this one request's send
           // and response (not the whole refresh, which a slow sibling stretches).
           localSchedule.clockOffsetMs = roster.serverTimeMs - (roster.requestedAt + roster.respondedAt) / 2;
+          localSchedule.clockFloorOffsetMs = roster.serverTimeMs - roster.respondedAt;
           localSchedule.clockKnown = true;
         }
         // liveAt: when a network refresh last confirmed this version (local
@@ -2849,10 +2856,12 @@ async function refresh({coherenceRetry = false, revalidate = false, confirm = fa
       // A local answer that fails (an ended window on a clock a second ahead,
       // say) is never final: the server decides.
       if (local) return refresh({ revalidate: true });
-      if (error.kind === 'inconsistent' && !coherenceRetry) return refresh({coherenceRetry:true, confirm});
-      // A failed confirmation must not leave an unconfirmed answer standing:
-      // fall back to the last server-backed snapshot, as master would show.
+      // A failed check (even one about to be retried) must not leave an
+      // unconfirmed answer standing: fall back to the last server-backed
+      // snapshot at once, as master would show.
       rollbackProvisional();
+      // The retry is then an ordinary network refresh ("Refreshing", like master).
+      if (error.kind === 'inconsistent' && !coherenceRetry) return refresh({coherenceRetry:true});
       state.requestState = error.kind || (navigator.onLine === false ? 'offline' : 'error');
       state.requestError = error.message || 'Could not load the schedule. Please retry.';
       if (['invalid', 'window-ended'].includes(state.requestState)) setText('query-error', state.requestError);
@@ -2950,6 +2959,8 @@ async function init() {
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') scheduledRefresh(); });
 window.addEventListener('online', scheduledRefresh);
 window.addEventListener('offline', () => {
+  // "Last-known" describes server-backed answers only.
+  rollbackProvisional();
   if (!['invalid', 'window-ended'].includes(state.requestState)) state.requestState = 'offline';
   renderDataStatus();
 });

@@ -349,6 +349,62 @@ test('local engine: a room answer that differs from the copy drops the copy', as
   expect(await page.evaluate(() => [localSchedule.index, localEligible()])).toEqual([null, false]);
 });
 
+test('local engine: a confirmation with mixed versions rolls back at once, before its retry', async ({ page, appURL }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
+  const confirmed = await page.evaluate(() => [state.snapshot.query.day, state.allRoomsCache.length]);
+  let infoCalls = 0, release;
+  const retryGate = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/schedule-info', async route => {
+    infoCalls += 1;
+    if (infoCalls > 1) { await retryGate; return route.fallback(); }   // the retry is slow
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), 'x-schedule-version': 'racing-upload' } });
+  });
+  await page.evaluate(() => { state.query = Object.freeze({ ...state.query, day: 'Tuesday', at: '10:00' }); refresh(); });
+  await expect.poll(() => infoCalls).toBe(2);
+  // While the retry is out, only the last server-backed answer is on screen.
+  expect(await page.evaluate(() => [state.snapshot.query.day, state.allRoomsCache.length, state.snapshot.provisional])).toEqual([...confirmed, false]);
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'refreshing');
+  release();
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  expect(await page.evaluate(() => [state.snapshot.query.day, state.snapshot.provisional])).toEqual(['Tuesday', false]);
+});
+
+test('local engine: going offline mid-confirmation never labels the local answer last-known', async ({ page, context, appURL }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
+  const confirmed = await page.evaluate(() => state.snapshot.query.day);
+  await page.route('**/api/**', () => new Promise(() => {}));   // the confirmation never returns
+  await page.evaluate(() => { state.query = Object.freeze({ ...state.query, day: 'Tuesday', at: '10:00' }); refresh(); });
+  await expect.poll(() => page.evaluate(() => state.snapshot.provisional)).toBe(true);
+  await context.setOffline(true);
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'offline');
+  expect(await page.evaluate(() => [state.snapshot.query.day, state.snapshot.provisional])).toEqual([confirmed, false]);
+});
+
+test('local engine: a slow first response does not end a window the server still accepts', async ({ page, appURL }) => {
+  // Device 13:00:59.5 ET. The roster request went out at 13:00:54, the server
+  // stamped 13:00:58 and the answer arrived 13:00:59: the midpoint estimate
+  // says 13:01:01, but the server can't be past 13:00:59.5.
+  const device = Date.parse('2026-10-05T17:00:59.500Z');
+  await page.clock.setFixedTime(new Date(device));
+  await page.goto(appURL + '?view=rooms');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  await page.evaluate(device => {
+    const original = RoomFinderReliability.request;
+    RoomFinderReliability.request = async (url, options) => {
+      const packet = await original(url, options);
+      return url.startsWith('/api/rooms/all') ? { ...packet, requestedAt: device - 5500, serverTimeMs: device - 1500, respondedAt: device - 500 } : packet;
+    };
+    return scheduledRefresh();
+  }, device);
+  expect(await page.evaluate(() => [campusNow().at, draftNowAt()])).toEqual(['13:01', '13:00']);
+  expect(await page.evaluate(() => reliability.validateQuery({ day: '', at: '', for: 0, until: '13:01', building: '' }, draftNowAt()))).toBe('');
+  await page.evaluate(() => commitQuery({ ...state.query, until: '13:01' }));
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');   // the server (13:00) accepts it
+});
+
 test('local engine: when the server agrees nothing is redrawn or re-downloaded', async ({ page, appURL }) => {
   await page.goto(appURL + '?view=rooms');
   await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
