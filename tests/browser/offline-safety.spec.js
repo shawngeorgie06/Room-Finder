@@ -285,3 +285,26 @@ test('visitor identity and counting survive repeated service-worker-controlled h
   expect(Number(counts[0])).toBeGreaterThanOrEqual(4);
   expect(Number(counts[1])).toBe(1);
 });
+
+test('an open tab that goes offline keeps its last live answer, labelled last known', async ({ page, context, appURL }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  const live = await page.evaluate(() => state.allRoomsCache.map(r => [r.room, r.empty]));
+  await context.setOffline(true);
+  // Never relabelled as live.
+  await page.evaluate(() => { state.query = Object.freeze({ ...state.query, day: 'Tuesday' }); return refresh(); });
+  await expect(page.locator('#data-status')).not.toHaveAttribute('data-state', /success|loading|refreshing/);
+  expect(await page.evaluate(() => [state.snapshot.query.day, state.snapshot.meta.context.at])).toEqual(['', '13:00']);
+  expect(await page.evaluate(() => state.allRoomsCache.map(r => [r.room, r.empty]))).toEqual(live);
+});
+test('a server error while online is an error, not an offline answer', async ({ page, appURL }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  // The availability endpoints the refresh calls answer 503: a server
+  // problem, which must not be dressed up as an offline last-known answer.
+  await page.route('**/api/rooms/all*', route => route.fulfill({ status: 503, json: { error: 'down' } }));
+  await page.evaluate(() => scheduledRefresh());
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'error');
+  await expect(page.locator('#data-status-text')).toContainText('temporarily unavailable');
+  expect(await page.evaluate(() => state.snapshot.meta.offline)).toBe(false);
+});
