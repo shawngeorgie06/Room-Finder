@@ -173,7 +173,7 @@ const overlays = (() => {
 let filterDraftOpen = false;
 
 function commitQuery(query, errorId = 'query-error') {
-  const error = reliability.validateQuery(query);
+  const error = reliability.validateQuery(query, campusNow().at);
   setText(errorId, error);
   if (error) { announce(error); return false; }
   state.query = Object.freeze({ ...query });
@@ -252,7 +252,7 @@ function restoreStateFromURL() {
   const params = new URLSearchParams(window.location.search);
   let view = params.get('view');
   state.query = reliability.readQuery(params);
-  setText('query-error', reliability.validateQuery(state.query));
+  setText('query-error', reliability.validateQuery(state.query, campusNow().at));
   syncQueryInputs();
   state.freeAllDay = params.get('freeAllDay') === '1';
   state.savedOnly = params.get('saved') === '1';
@@ -676,7 +676,7 @@ function applyTimeFilter() {
   const query = { ...state.query, at: $('time-filter-at')?.value || '',
     for: Number($('time-filter-for')?.value || 0), day: $('day-filter')?.value || '',
     until: $('time-filter-until')?.value || '' };
-  const error = reliability.validateQuery(query);
+  const error = reliability.validateQuery(query, campusNow().at);
   setText('filter-error', error);
   if (error) {
     const id = error.includes('after') ? 'time-filter-until' : error.includes('duration') ? 'time-filter-for' : 'time-filter-at';
@@ -1769,6 +1769,8 @@ async function uploadSchedule() {
     const {data} = await reliability.request('/api/upload-schedule', {method:'POST',body:form,timeoutMs:120000});
     clearFileSelection();
     showUploadStatus('success', `Schedule loaded — ${data.entries?.toLocaleString() || 0} entries. Refreshing availability…`);
+    // A revalidation started before the upload may still return the old copy.
+    invalidateLocalSchedule(typeof data.schedule_version === 'string' ? data.schedule_version : null);
     await refresh({ revalidate: true });
     await loadExportTerms().catch(() => {});
   } catch (error) {
@@ -1964,7 +1966,7 @@ async function loadRoomDetail(key, building, room) {
   // refresh() owns validation (an ended window must show Edit filters) and
   // every case where the on-screen snapshot cannot vouch for this answer.
   const ctx = snapshot?.meta.context;
-  if (!sameQuery || reliability.validateQuery(state.query) || snapshot.meta.offline || !snapshot.meta.verified || !ctx ||
+  if (!sameQuery || reliability.validateQuery(state.query, campusNow().at) || snapshot.meta.offline || !snapshot.meta.verified || !ctx ||
       Date.now() - snapshot.acceptedAt > SNAPSHOT_REUSE_MS ||
       state.pendingRefresh || !['success', 'empty'].includes(state.requestState)) return refresh();
   detailController?.abort();
@@ -2567,57 +2569,106 @@ function renderSnapshot() {
 // offline replay, version mismatch, old server — falls back to the per-endpoint
 // requests, which keep their existing offline and coherence semantics.
 const LOCAL_SCHEDULE_FRESH_MS = 60_000;
-const localSchedule = { index: null, version: null, info: null, fetchedAt: null, validatedAt: 0,
-  clockOffsetMs: 0, retryAfter: 0, pending: null };
+const localSchedule = { index: null, version: null, etag: null, info: null, fetchedAt: null, validatedAt: 0,
+  offline: false, clockOffsetMs: 0, retryAfter: 0, pending: null, epoch: 0, expectedVersion: null, expectedUntil: 0 };
+// After an upload, only the version it activated is acceptable (for a while).
+const expectedVersion = () => (Date.now() < localSchedule.expectedUntil ? localSchedule.expectedVersion : null);
 
+/** A live, recently confirmed copy. An offline copy is never "fresh". */
 function localScheduleFresh() {
-  return Boolean(localSchedule.index && Date.now() - localSchedule.validatedAt < LOCAL_SCHEDULE_FRESH_MS);
+  return Boolean(localSchedule.index && !localSchedule.offline && navigator.onLine !== false &&
+    Date.now() - localSchedule.validatedAt < LOCAL_SCHEDULE_FRESH_MS);
+}
+
+/**
+ * Forget freshness after the schedule changed underneath us (an upload).
+ * Loads already in flight belong to the old epoch and are discarded, and the
+ * next copy must carry `expectedVersion` (the version the upload activated).
+ */
+function invalidateLocalSchedule(expectedVersion = null) {
+  localSchedule.epoch += 1;
+  localSchedule.validatedAt = 0;
+  localSchedule.expectedVersion = expectedVersion;
+  localSchedule.expectedUntil = Date.now() + 2 * 60_000;
 }
 
 function ensureLocalSchedule({ revalidate = false } = {}) {
   if (!window.RoomFinderEngine || Date.now() < localSchedule.retryAfter) return Promise.resolve(null);
   if (!revalidate && localScheduleFresh()) return Promise.resolve(localSchedule);
-  localSchedule.pending ||= loadLocalSchedule().catch(() => null).finally(() => { localSchedule.pending = null; });
-  return localSchedule.pending;
+  const epoch = localSchedule.epoch;
+  // Never join a load that started before an invalidation.
+  if (localSchedule.pending?.epoch !== epoch) {
+    const promise = loadLocalSchedule(epoch).catch(() => null)
+      .finally(() => { if (localSchedule.pending?.promise === promise) localSchedule.pending = null; });
+    localSchedule.pending = { epoch, promise };
+  }
+  return localSchedule.pending.promise;
 }
 
-async function loadLocalSchedule() {
+// fetch() rejects with TypeError when the network is unreachable; reliability
+// marks the same case as an error without an HTTP status.
+const unreachable = error => error instanceof TypeError || ['TimeoutError', 'AbortError'].includes(error?.name) ||
+  (Boolean(error?.kind) && !error.status && error.kind !== 'cancelled');
+
+async function loadLocalSchedule(epoch) {
   const started = Date.now();
-  const [response, info] = await Promise.all([
-    fetch('/api/schedule-data', { cache: 'no-cache', signal: AbortSignal.timeout?.(12000) }),
-    reliability.request('/api/schedule-info'),
-  ]);
-  if (response.status === 404) { localSchedule.retryAfter = Date.now() + 10 * 60_000; return null; }
-  const version = response.headers.get('X-Schedule-Version');
-  // A service-worker replay is a last-known copy: let the per-endpoint path
-  // label it offline rather than presenting it as live.
-  if (!response.ok || !version || response.headers.get('X-Room-Finder-Cache') === 'offline' ||
-      info.cache === 'offline' || info.version !== version) {
-    response.body?.cancel?.().catch?.(() => {});
-    return null;
+  let response, info;
+  try {
+    [response, info] = await Promise.all([
+      fetch('/api/schedule-data', { cache: 'no-cache', signal: AbortSignal.timeout?.(12000) }),
+      reliability.request('/api/schedule-info'),
+    ]);
+  } catch (error) {
+    // Unreachable (not an HTTP error): keep answering from the copy already in
+    // memory, labelled last known, unless an upload has superseded it.
+    if (!unreachable(error) || epoch !== localSchedule.epoch || !localSchedule.index ||
+        (expectedVersion() && expectedVersion() !== localSchedule.version)) return null;
+    localSchedule.offline = true;
+    return localSchedule;
   }
-  if (version !== localSchedule.version || !localSchedule.index) {
+  const discard = () => { response.body?.cancel?.().catch?.(() => {}); return null; };
+  if (epoch !== localSchedule.epoch) return discard();
+  if (response.status === 404) { localSchedule.retryAfter = Date.now() + 10 * 60_000; return discard(); }
+  const version = response.headers.get('X-Schedule-Version');
+  // A service-worker replay is a last-known copy: it is used (so an offline
+  // reload still has availability) but labelled offline, never live.
+  const replay = response.headers.get('X-Room-Finder-Cache') === 'offline';
+  if (!response.ok || !version || info.version !== version || replay !== (info.cache === 'offline') ||
+      (expectedVersion() && version !== expectedVersion())) return discard();
+  const etag = response.headers.get('ETag') || null;
+  if (!etag || etag !== localSchedule.etag || !localSchedule.index) {
     const data = await response.json();
-    if (data.version !== version) return null;
+    if (data.version !== version || epoch !== localSchedule.epoch) return null;
     localSchedule.index = RoomFinderEngine.build(data);
     localSchedule.version = version;
+    localSchedule.etag = etag;
   } else {
-    response.body?.cancel?.().catch?.(() => {});
+    discard();
   }
-  // "Now" follows the server's clock (as server answers did) when the device
-  // is slightly off. A large gap means a stale/cached Date header, not skew.
-  const serverDate = Date.parse(response.headers.get('Date') || '');
-  const offset = serverDate - (started + Date.now()) / 2;
-  localSchedule.clockOffsetMs = Number.isFinite(offset) && Math.abs(offset) <= 15 * 60_000 ? offset : 0;
+  if (!replay) {
+    // Live answers follow the server's clock, as server-computed answers did.
+    // A proxy can repeat the header ("<date>, <date>"); use the first IMF-fixdate.
+    const dateHeader = /[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT/.exec(response.headers.get('Date') || '');
+    const serverDate = dateHeader ? Date.parse(dateHeader[0]) : NaN;
+    if (Number.isFinite(serverDate)) localSchedule.clockOffsetMs = serverDate - (started + Date.now()) / 2;
+    localSchedule.expectedVersion = null;
+  }
   localSchedule.info = info;
-  localSchedule.validatedAt = Date.now();
-  localSchedule.fetchedAt = new Date().toISOString();
+  localSchedule.offline = replay;
+  localSchedule.validatedAt = replay ? 0 : Date.now();
+  const stamp = Date.parse(response.headers.get('X-Room-Finder-Fetched-At') || '');
+  localSchedule.fetchedAt = !replay ? new Date().toISOString() : Number.isFinite(stamp) ? new Date(stamp).toISOString() : null;
   return localSchedule;
+}
+
+/** Campus time on the server's clock once known (the device clock until then). */
+function campusNow() {
+  return reliability.campusTime(new Date(Date.now() + localSchedule.clockOffsetMs));
 }
 
 /** One campus clock reading, shared by every packet of a refresh so they agree. */
 function localClock() {
-  const now = reliability.campusTime(new Date(Date.now() + localSchedule.clockOffsetMs));
+  const now = campusNow();
   return { weekday: RoomFinderEngine.DAY_NAMES.indexOf(now.day),
     nowMin: Number(now.at.slice(0, 2)) * 60 + Number(now.at.slice(3)) };
 }
@@ -2626,7 +2677,7 @@ function localClock() {
 function localPacket(path, params, clock) {
   try {
     const { data, context } = RoomFinderEngine.answer(localSchedule.index, path, new URLSearchParams(params), clock);
-    return { data, context, filename: '', fetchedAt: localSchedule.fetchedAt, cache: 'network', version: localSchedule.version };
+    return { data, context, filename: '', fetchedAt: localSchedule.fetchedAt, cache: localSchedule.offline ? 'offline' : 'network', version: localSchedule.version };
   } catch (error) {
     if (error.status) throw reliability.httpFailure(path, error.status, error.problem);
     throw error;
@@ -2637,7 +2688,7 @@ async function refresh({coherenceRetry = false, revalidate = false} = {}) {
   const query = Object.freeze({ ...state.query });
   const key = reliability.queryParams(query).toString();
   const ticket = refreshGeneration.begin(key);
-  const invalid = reliability.validateQuery(query);
+  const invalid = reliability.validateQuery(query, campusNow().at);
   if (invalid) {
     state.requestState = query.until && !query.at && invalid.includes('after') ? 'window-ended' : 'invalid';
     state.requestError = state.requestState === 'window-ended' ? 'This requested window has ended. Choose a later end time or clear the window.' : invalid;
@@ -2787,6 +2838,7 @@ async function init() {
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') scheduledRefresh(); });
 window.addEventListener('online', scheduledRefresh);
 window.addEventListener('offline', () => {
+  localSchedule.validatedAt = 0; // never present the in-memory copy as live while offline
   if (!['invalid', 'window-ended'].includes(state.requestState)) state.requestState = 'offline';
   renderDataStatus();
 });

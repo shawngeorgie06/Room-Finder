@@ -900,9 +900,11 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
         static/engine.js can answer rooms/buildings/detail/heatmap locally with
         identical output. Repeated course/title/instructor text is interned.
         """
-        cached = schedule_data_cache.get(state.version)
-        if cached is not None:
-            return cached
+        # Keyed by the snapshot object, not its version: the version hash ignores
+        # row order, which room detail preserves for classes with equal starts.
+        cached = schedule_data_cache.get('body')
+        if cached is not None and cached[0] is state:
+            return cached[1], cached[2]
         strings, string_ids = [], {}
 
         def intern(value):
@@ -934,15 +936,17 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
             'format': 1, 'version': state.version, 'strings': strings,
             'building_codes': sorted({b for b, _ in by_room}), 'buildings': buildings, 'rooms': rooms,
         }, separators=(',', ':'))
-        schedule_data_cache.clear()  # one active schedule; drop superseded bodies
-        schedule_data_cache[state.version] = body
-        return body
+        # The ETag covers the exact bytes (order, metadata), not just the version.
+        etag = hashlib.sha256(body.encode('utf-8')).hexdigest()
+        schedule_data_cache['body'] = (state, body, etag)  # one active schedule
+        return body, etag
 
     @app.route(SCHEDULE_DATA_ENDPOINT)
     def schedule_data_api():
-        response = Response(_schedule_data_body(g.schedule_snapshot), mimetype='application/json')
+        body, etag = _schedule_data_body(g.schedule_snapshot)
+        response = Response(body, mimetype='application/json')
         # Always revalidate; the ETag makes an unchanged schedule a tiny 304.
-        response.set_etag(g.schedule_version)
+        response.set_etag(etag)
         response.headers['Cache-Control'] = 'no-cache'
         return response.make_conditional(request)
 

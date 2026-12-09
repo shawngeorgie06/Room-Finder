@@ -133,7 +133,42 @@ def test_schedule_data_is_content_addressed_and_revalidates(tmp_path):
     first = client.get('/api/schedule-data')
     assert first.status_code == 200
     assert first.headers['Cache-Control'] == 'no-cache'
-    assert first.headers['ETag'].strip('"') == first.headers['X-Schedule-Version']
     assert first.get_json()['version'] == first.headers['X-Schedule-Version']
     again = client.get('/api/schedule-data', headers={'If-None-Match': first.headers['ETag']})
     assert again.status_code == 304 and again.data == b''
+
+
+def test_schedule_data_etag_tracks_row_order_the_version_ignores(tmp_path):
+    """Equal-start classes keep export order in room detail, so a reordered
+    upload must change the compact body and its ETag even though the
+    order-insensitive schedule version stays the same."""
+    a = entry('09:00', '10:00', course='A')
+    b = entry('09:00', '10:30', course='B')
+    first = create_app([a, b], visit_db_path=str(tmp_path / 'one.sqlite3')).test_client()
+    second = create_app([b, a], visit_db_path=str(tmp_path / 'two.sqlite3')).test_client()
+    one, two = first.get('/api/schedule-data'), second.get('/api/schedule-data')
+    assert one.headers['X-Schedule-Version'] == two.headers['X-Schedule-Version']
+    assert one.headers['ETag'] != two.headers['ETag']
+    assert second.get('/api/schedule-data', headers={'If-None-Match': one.headers['ETag']}).status_code == 200
+    for client in (first, second):
+        assert_parity(client, [{'path': '/api/room/schedule', 'query': {'building': 'KUPF', 'room': '207', 'day': 'Monday', 'at': '08:00'},
+                                'clock': {'weekday': 0, 'nowMin': 480}}])
+
+
+def test_engine_matches_flask_on_python_parsing_edge_cases(tmp_path):
+    app = create_app([entry('09:00', '10:00'), entry('13:00', '14:00', days=(2,))],
+                     visit_db_path=str(tmp_path / 'visits.sqlite3'))
+    clock = {'weekday': 2, 'nowMin': 780}
+    queries = [
+        {'day': 'constructor'}, {'day': '__proto__'}, {'day': 'toString'}, {'day': '２'}, {'day': ' 03 '},
+        {'at': '09:00', 'for': '1_000'}, {'for': '1_0'}, {'for': '１２０'}, {'for': ' +30 '}, {'for': '3__0'},
+        {'at': '０９:３０'}, {'at': '9:5'}, {'at': ' 13:00 '}, {'at': '24:00'}, {'at': '٠٩:٠٠'},
+        {'until': '１４:００'}, {'at': '09:00', 'until': '09:00'}, {'until': '14:00 '},
+    ]
+    cases = [{'path': path, 'query': q, 'clock': clock} for q in queries
+             for path in ('/api/rooms/all', '/api/buildings')]
+    for weekday in ('２', '+2', '+-2', '2_0', 'monday', '٣', '0', '6', '7'):
+        for extra in ({}, {'until': 'bad'}):
+            cases.append({'path': '/api/room/schedule', 'clock': clock,
+                          'query': {'building': 'KUPF', 'room': '207', '_weekday': weekday, **extra}})
+    assert_parity(app.test_client(), cases)

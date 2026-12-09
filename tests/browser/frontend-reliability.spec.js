@@ -613,6 +613,45 @@ test.describe('late-night real endpoint validation', () => {
 
 const VALID_CSV = 'Term,Course,Days,Times,Location,Max,Delivery Mode\n202690,CS 113,MW,1:00 PM - 2:20 PM,KUPF 207,40,Face-to-Face\n';
 
+test('local engine: live answers use the server clock when the device clock is wrong', async ({ page, appURL }) => {
+  // The fixture server answers at 13:00 ET; this device claims 14:35 ET.
+  await page.clock.setFixedTime(new Date('2026-10-05T18:35:00Z'));
+  await page.goto(appURL + '?view=rooms');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  expect(await page.evaluate(() => state.snapshot.meta.context)).toMatchObject({ day: 'Monday', at: '13:00', preview: false });
+  // Matches what the server itself computes for "now".
+  const server = await page.evaluate(async () => (await fetch('/api/rooms/all')).json());
+  expect(await page.evaluate(() => state.allRoomsCache.map(r => [r.room, r.empty]))).toEqual(server.map(r => [r.room, r.empty]));
+});
+
+test('local engine: an upload is not overwritten by a revalidation that started before it', async ({page,appURL,server}) => {
+  let release, held = false;
+  const gate = new Promise(resolve => { release = resolve; });
+  // Capture the pre-upload schedule-data response, then hold it until after the upload.
+  await page.route('**/api/schedule-data', async route => {
+    if (!held) return route.fallback();
+    const stale = await route.fetch();
+    await gate;
+    await route.fulfill({ response: stale });
+  });
+  await page.goto(appURL + '?view=settings');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  held = true;
+  await page.evaluate(() => { window.__staleRefresh = scheduledRefresh(); });
+  await expect.poll(() => page.evaluate(() => Boolean(localSchedule.pending))).toBe(true);
+  held = false;
+  await page.locator('#csv-file-input').setInputFiles({name:'replace.csv',mimeType:'text/csv',buffer:Buffer.from(VALID_CSV)});
+  await page.locator('#upload-password').fill(server.uploadPassword);
+  const uploaded = page.waitForResponse(r => r.url().includes('/api/upload-schedule'));
+  await page.locator('#upload-btn').click();
+  const version = (await (await uploaded).json()).schedule_version;
+  await expect(page.locator('#upload-status')).toContainText('Schedule loaded');
+  release();
+  await page.evaluate(() => window.__staleRefresh);
+  await expect.poll(() => page.evaluate(() => [localSchedule.version, state.snapshot.meta.version])).toEqual([version, version]);
+  expect(await page.evaluate(() => state.allRoomsCache.map(r => `${r.building} ${r.room}`))).toEqual(['KUPF 207']);
+});
+
 for (const format of ['csv','xlsx']) test(`F1 real ${format} upload then export downloads exact bytes and server filename`, async ({page,appURL,server}, testInfo) => {
   const bytes = format === 'csv' ? Buffer.from(VALID_CSV) : require('node:child_process').execFileSync(process.env.ROOM_FINDER_TEST_PYTHON, ['-c',
     'import csv,io,sys; from openpyxl import Workbook; w=Workbook(); s=w.active; [s.append(r) for r in csv.reader(io.StringIO(sys.argv[1]))]; b=io.BytesIO(); w.save(b); sys.stdout.buffer.write(b.getvalue())',VALID_CSV]);

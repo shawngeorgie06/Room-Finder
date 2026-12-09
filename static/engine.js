@@ -86,25 +86,45 @@
   }
 
   // ── app.py query parsing (resolve_query_context / prepare_availability_context) ──
+  // Python's int() and strptime accept any Unicode decimal digit (category Nd),
+  // e.g. fullwidth "２". Nd digits come in contiguous 0–9 runs, so a digit's
+  // value is its distance from the start of its run, modulo 10.
+  const ND = /^\p{Nd}$/u;
+  function digitValue(ch) {
+    let cp = ch.codePointAt(0);
+    while (ND.test(String.fromCodePoint(cp - 1))) cp -= 1;
+    return (ch.codePointAt(0) - cp) % 10;
+  }
+  const asciiDigits = text => Array.from(text, ch => (ND.test(ch) ? String(digitValue(ch)) : ch)).join('');
+  /** Python int(text): surrounding whitespace, a sign, Nd digits with single underscores between. */
+  function pyInt(text) {
+    const s = String(text).trim();
+    if (!/^[+-]?\p{Nd}+(?:_\p{Nd}+)*$/u.test(s)) return null;
+    return Number(asciiDigits(s).replace(/_/g, ''));
+  }
   function parseDay(text) {
     if (!text) return null;
     const s = text.trim().toLowerCase();
-    if (s in DAY_INDEX) return DAY_INDEX[s];
-    if (/^[+-]?\d+$/.test(s)) { const d = Number(s); if (d >= 0 && d <= 6) return d; }
-    return null;
+    // Own-property lookup only: "constructor" is not a weekday.
+    if (Object.prototype.hasOwnProperty.call(DAY_INDEX, s)) return DAY_INDEX[s];
+    const d = pyInt(s);
+    return d !== null && d >= 0 && d <= 6 ? d : null;
   }
   function parseAt(text) {
-    // datetime.strptime(text.strip(), '%H:%M'): 1–2 digit fields, in range.
-    const m = text ? /^(\d{1,2}):(\d{1,2})$/.exec(text.trim()) : null;
+    // datetime.strptime(text.strip(), '%H:%M') with Python's Unicode \d.
+    const m = text ? /^(2[0-3]|[01]\p{Nd}|\p{Nd}):([0-5]\p{Nd}|\p{Nd})$/u.exec(text.trim()) : null;
     if (!m) return null;
-    const h = Number(m[1]), min = Number(m[2]);
+    const h = Number(asciiDigits(m[1])), min = Number(asciiDigits(m[2]));
     return h < 24 && min < 60 ? h * 60 + min : null;
   }
   function parseFor(text) {
     // request.args.get('for', default=0, type=int), floored at zero.
-    if (text === null || !/^\s*[+-]?\d+\s*$/.test(text)) return 0;
-    return Math.max(0, Number(text.trim()) || 0);
+    if (text === null) return 0;
+    return Math.max(0, pyInt(text) || 0);
   }
+  // str.isdigit() also admits superscripts etc., but _weekday is only valid when
+  // int() parses it too, which needs Nd digits only — so Nd is exact here.
+  const pyIsDigit = s => /^\p{Nd}+$/u.test(s);
   const minuteLabel = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 
   /** Returns the query context, or throws the same 400 problem the server sends. */
@@ -118,7 +138,8 @@
     let preview = atMin !== null || day !== null;
     if (path === '/api/room/schedule' && params.has('_weekday')) {
       const raw = params.get('_weekday'), override = parseDay(raw);
-      if (!/^[+-]?\d+$/.test(raw.trim()) || override === null) {
+      // app.py: raw.strip().lstrip('+-').isdigit() and parse_day_param(raw) is not None.
+      if (!pyIsDigit(raw.trim().replace(/^[+-]+/, '')) || override === null) {
         throw problem(400, { error: '_weekday must be an integer from 0 to 6', error_code: 'invalid_weekday' });
       }
       weekday = override;

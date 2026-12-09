@@ -285,3 +285,29 @@ test('visitor identity and counting survive repeated service-worker-controlled h
   expect(Number(counts[0])).toBeGreaterThanOrEqual(4);
   expect(Number(counts[1])).toBe(1);
 });
+
+test('an offline reload keeps last-known availability from the cached schedule', async ({ page, context, appURL }) => {
+  await openPublicHome(page, appURL);
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  // Refresh once under worker control so the schedule copy reaches CacheStorage.
+  await page.evaluate(() => scheduledRefresh());
+  await expect.poll(async () => (await cacheEntries(page)).some(({ url }) => new URL(url).pathname === '/api/schedule-data')).toBe(true);
+  const live = await page.evaluate(() => state.allRoomsCache.length);
+  await context.setOffline(true);
+  await page.goto(appURL + '?view=rooms');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'offline');
+  expect(await page.evaluate(() => [state.snapshot.meta.offline, state.allRoomsCache.length])).toEqual([true, live]);
+  await expect(page.locator('#query-context')).toContainText('Last known');
+  await expect(page.locator('#rooms-container')).not.toContainText('Schedule not loaded');
+});
+
+test('an open tab that goes offline is labelled last known, never live', async ({ page, context, appURL }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  await context.setOffline(true);
+  // Within the freshness window, a refresh must still notice it is offline.
+  await page.evaluate(() => refresh());
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'offline');
+  expect(await page.evaluate(() => [state.snapshot.meta.offline, state.allRoomsCache.length > 0])).toEqual([true, true]);
+  await expect(page.locator('#query-context')).toContainText('Last known');
+});
