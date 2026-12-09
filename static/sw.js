@@ -3,7 +3,7 @@
  * participate. Private routes and third-party map tiles stay network-only.
  * Home/API: network-first; assets: cache-first. Never renew replay timestamps.
  */
-const CACHE_VERSION = 'room-finder-v15-5e67a6458e155b2a7ae5bb0947525723abbc593e00e4cd71a29cc2b9ebd27d69';
+const CACHE_VERSION = 'room-finder-v15-2f27140e6aba94954f531087ee506143aac32d9589607299fa56a7614b5cd3db';
 const FETCH_TIMEOUT_MS = 8000;
 const PRECACHE = [
   '/',
@@ -140,6 +140,20 @@ async function storeResponse(key, response) {
   }
 }
 
+// A slow, older response must never replace a newer stored copy (for example
+// a request that started before a schedule upload and finished after it).
+// X-Server-Time is the server's generation time in milliseconds.
+async function newerCopyStored(key, response) {
+  const incoming = Number(response.headers.get('X-Server-Time'));
+  if (!Number.isFinite(incoming)) return false;
+  try {
+    const stored = await (await caches.open(CACHE_VERSION)).match(key);
+    return Number(stored?.headers.get('X-Server-Time')) > incoming;
+  } catch (_) {
+    return false;
+  }
+}
+
 async function forgetResponse(key) {
   try {
     await (await caches.open(CACHE_VERSION)).delete(key);
@@ -185,7 +199,11 @@ async function publicResponse(request, kind, event) {
     return response;
   }
   const marked = markedResponse(response, 'network');
-  const stored = storeResponse(key, marked.clone());
+  const copy = marked.clone(); // before the page can consume the body
+  const stored = (async () => {
+    if (kind === 'api' && await newerCopyStored(key, copy)) return;
+    await storeResponse(key, copy);
+  })();
   if (event) event.waitUntil(stored);
   else await stored;
   return marked;

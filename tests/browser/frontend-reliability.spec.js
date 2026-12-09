@@ -653,6 +653,89 @@ test('local engine: a newer schedule found mid filter-change is still shown', as
   expect(await page.evaluate(() => state.snapshot.query.day)).toBe('Tuesday');
 });
 
+// Fixture servers run on a frozen clock, so these tests set X-Server-Time
+// (the copy-ordering stamp) explicitly.
+async function stampedScheduleData(page, plan) {
+  let call = 0;
+  await page.route('**/api/schedule-data', async route => {
+    const step = plan[Math.min(call++, plan.length - 1)];
+    const response = await route.fetch();
+    if (step.hold) await step.hold;
+    await route.fulfill({ response, headers: { ...response.headers(), 'x-server-time': String(step.stamp), etag: step.etag,
+      ...(step.offline ? { 'x-room-finder-cache': 'offline' } : {}) } });
+  });
+}
+
+test('local engine: a late, older schedule response never replaces a newer copy', async ({ page, appURL }) => {
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  const base = Date.parse('2026-10-05T17:00:00Z');
+  await stampedScheduleData(page, [{ stamp: base, etag: '"first"' }, { stamp: base + 1000, etag: '"old"', hold }, { stamp: base + 2000, etag: '"new"' }]);
+  await page.goto(appURL + '?view=rooms');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  await page.evaluate(() => { window.__late = scheduledRefresh(); });           // generated at +1s, held
+  await expect.poll(() => page.evaluate(() => Boolean(localSchedule.pending))).toBe(true);
+  await page.evaluate(() => { localSchedule.epoch += 1; return scheduledRefresh(); }); // generated at +2s, applied
+  expect(await page.evaluate(() => localSchedule.etag)).toBe('"new"');
+  release();
+  await page.evaluate(() => window.__late);
+  expect(await page.evaluate(() => [localSchedule.etag, localSchedule.serverTimeMs])).toEqual(['"new"', base + 2000]);
+});
+
+test('local engine: after an upload, a replay generated before it is never shown', async ({ page, appURL }) => {
+  const base = Date.parse('2026-10-05T17:00:00Z');
+  await stampedScheduleData(page, [{ stamp: base, etag: '"before"' }, { stamp: base, etag: '"before"', offline: true }]);
+  await page.goto(appURL + '?view=rooms');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  // Same version, new order: only the upload's server time can tell them apart.
+  await page.evaluate(stamp => { invalidateLocalSchedule(stamp); return refresh(); }, base + 5000);
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'error');
+  await expect(page.locator('#data-status-text')).toContainText('newly uploaded schedule');
+});
+
+test('local engine: a redraw for a newer schedule never reopens an ended window', async ({ page, appURL }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  const reopened = await page.evaluate(async () => {
+    let calls = 0;
+    const original = window.refresh;
+    window.refresh = (...args) => { calls += 1; return original(...args); };
+    state.requestState = 'window-ended';
+    localSchedule.etag = '"newer"';
+    redrawWithNewSchedule();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    window.refresh = original;
+    return calls;
+  });
+  expect(reopened).toBe(0);
+});
+
+test('local engine: a cold live window waits for the server clock only once', async ({ page, appURL }) => {
+  const attempts = [];
+  await page.route('**/api/schedule-data', route => { attempts.push(Date.now()); return route.abort('failed'); });
+  await page.goto(appURL + '?view=rooms&until=14:00');
+  await expect(page.locator('#data-status')).not.toHaveAttribute('data-state', /loading|refreshing/);
+  expect(attempts.length).toBe(1);
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success'); // per-endpoint fallback
+});
+
+test('local engine: filter edits are not judged ended before the server clock is known', async ({ page, appURL }) => {
+  // Device 14:35, server 13:00; the schedule (and so the clock) is still loading.
+  await page.clock.setFixedTime(new Date('2026-10-05T18:35:00Z'));
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/schedule-data', async route => { await hold; await route.fallback(); });
+  await page.goto(appURL + '?view=rooms');
+  const draft = await page.evaluate(() => [localSchedule.clockKnown,
+    reliability.validateQuery({ day: '', at: '', for: 0, until: '14:00', building: '' }, draftNowAt())]);
+  expect(draft).toEqual([false, '']);
+  release();
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  // Once known, the server clock (13:00) judges the same draft as still open.
+  expect(await page.evaluate(() => [localSchedule.clockKnown,
+    reliability.validateQuery({ day: '', at: '', for: 0, until: '14:00', building: '' }, draftNowAt())])).toEqual([true, '']);
+});
+
 test('local engine: an upload is not overwritten by a revalidation that started before it', async ({page,appURL,server}) => {
   let release, held = false;
   const gate = new Promise(resolve => { release = resolve; });

@@ -165,7 +165,7 @@ def test_engine_matches_flask_on_python_parsing_edge_cases(tmp_path):
         {'at': '０９:３０'}, {'at': '9:5'}, {'at': ' 13:00 '}, {'at': '24:00'}, {'at': '٠٩:٠٠'},
         {'until': '１４:００'}, {'at': '09:00', 'until': '09:00'}, {'until': '14:00 '},
         # Python str.strip() whitespace, not JavaScript trim(): U+FEFF is kept, U+0085/U+001C stripped.
-        {'day': '\ufeff2'}, {'day': '\x852\x1c'}, {'at': '\u300013:00\x85'}, {'for': '\x1f60'}, {'for': '\ufeff60'},
+        {'day': '\ufeff2'}, {'day': '\x852\x1c'}, {'at': '\u300013:00\x85'}, {'for': '\x1f60'}, {'for': '\ufeff60'}, {'for': '\x1c5'}, {'for': '\x855'}, {'day': '\x1c2'},
     ]
     cases = [{'path': path, 'query': q, 'clock': clock} for q in queries
              for path in ('/api/rooms/all', '/api/buildings')]

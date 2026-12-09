@@ -661,6 +661,12 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
 
     @app.after_request
     def add_availability_headers(response):
+        if request.path.startswith('/api/'):
+            # Millisecond server time at response generation (304s included).
+            # Clients and the service worker use it to order copies (a late,
+            # older response must never replace a newer one), to describe
+            # offline answers, and to follow the server clock.
+            response.headers['X-Server-Time'] = str(int(time.time() * 1000))
         if hasattr(g, 'schedule_version'):
             response.headers['X-Schedule-Version'] = g.schedule_version
         if hasattr(g, 'query_context'):

@@ -341,3 +341,31 @@ test('going offline while the schedule downloads keeps the result labelled last 
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'offline');
   expect(await page.evaluate(() => [state.snapshot.meta.offline, localScheduleFresh()])).toEqual([true, false]);
 });
+
+test('an offline reload describes the moment the copy was generated, on the server clock', async ({ page, context, appURL }) => {
+  // The device runs 95 minutes ahead of the server (13:00 ET).
+  await page.clock.setFixedTime(new Date('2026-10-05T18:35:00Z'));
+  await openPublicHome(page, appURL);
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  await expect.poll(async () => (await cacheEntries(page)).some(({ url }) => new URL(url).pathname === '/api/schedule-data')).toBe(true);
+  const live = await page.evaluate(() => state.allRoomsCache.map(r => [r.room, r.empty]));
+  await context.setOffline(true);
+  await page.goto(appURL + '?view=rooms');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'offline');
+  expect(await page.evaluate(() => state.snapshot.meta.context.at)).toBe('13:00');
+  expect(await page.evaluate(() => state.allRoomsCache.map(r => [r.room, r.empty]))).toEqual(live);
+});
+
+test('the worker never replaces a newer stored API copy with an older response', async ({ page, appURL }) => {
+  await openPublicHome(page, appURL);
+  const result = await page.evaluate(async name => {
+    const cache = await caches.open(name);
+    const future = new Response('{"marker":"newer"}', { headers: { 'Content-Type': 'application/json', 'X-Server-Time': String(Date.parse('2030-01-01T00:00:00Z')) } });
+    await cache.put(new Request(location.origin + '/api/schedule-info'), future);
+    const live = await fetch('/api/schedule-info');           // generated at the (earlier) server time
+    await live.json();
+    await new Promise(resolve => setTimeout(resolve, 200));   // let the worker's store step run
+    return (await (await cache.match(new Request(location.origin + '/api/schedule-info'))).json()).marker;
+  }, currentCache);
+  expect(result).toBe('newer');
+});

@@ -100,10 +100,13 @@
   const PY_SPACE = '[\\t\\n\\v\\f\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]';
   const PY_STRIP = new RegExp(`^${PY_SPACE}+|${PY_SPACE}+$`, 'g');
   const pyStrip = text => text.replace(PY_STRIP, '');
+  // int() strips a narrower set than str.strip(): not U+001C–U+001F.
+  const INT_SPACE = '[\\t\\n\\v\\f\\r\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]';
+  const INT_STRIP = new RegExp(`^${INT_SPACE}+|${INT_SPACE}+$`, 'g');
   const asciiDigits = text => Array.from(text, ch => (ND.test(ch) ? String(digitValue(ch)) : ch)).join('');
   /** Python int(text): surrounding whitespace, a sign, Nd digits with single underscores between. */
   function pyInt(text) {
-    const s = pyStrip(String(text));
+    const s = String(text).replace(INT_STRIP, '');
     if (!/^[+-]?\p{Nd}+(?:_\p{Nd}+)*$/u.test(s)) return null;
     return Number(asciiDigits(s).replace(/_/g, ''));
   }
