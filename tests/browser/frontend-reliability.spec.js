@@ -262,6 +262,66 @@ test('local engine: building panels, heatmaps and room taps answer before any re
   await expect(page.locator('#rds-status')).not.toContainText(/loading/i);
 });
 
+test('local engine: a confirmation the server rejects restores the last server-backed answer', async ({ page, appURL }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
+  const confirmed = await page.evaluate(() => [state.snapshot.query.until, state.allRoomsCache.length]);
+  // The engine (a hair behind) thinks this window is open; the server says it ended.
+  await page.route('**/api/**', route => new URL(route.request().url()).searchParams.get('until')
+    ? route.fulfill({ status: 400, json: { error: 'Window end must be after its start on the same day', error_code: 'window_ended' } })
+    : route.fallback());
+  await page.evaluate(() => { state.query = Object.freeze({ ...state.query, until: '14:00' }); return refresh(); });
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'window-ended');
+  expect(await page.evaluate(() => [state.snapshot.query.until, state.allRoomsCache.length, state.snapshot.provisional])).toEqual([...confirmed, false]);
+  await expect(page.locator('#data-edit-query')).toBeVisible();
+});
+
+test('local engine: a room the server no longer has is fully cleared after the local answer', async ({ page, appURL }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
+  await page.route('**/api/room/schedule*', route => route.fulfill({ status: 404, json: { error: 'Room not found in the active schedule' } }));
+  const room = await page.evaluate(() => { const r = state.allRoomsCache.find(x => !x.empty) || state.allRoomsCache[0]; openRoomDetail(r.building, r.room); return r; });
+  await expect(page.locator('#rds-status')).toHaveText('Not in current schedule');
+  expect(await page.evaluate(() => [state.detailData, document.getElementById('rds-timeline').childElementCount,
+    document.getElementById('rds-summary').textContent])).toEqual([null, 0, '']);
+  expect(room.room).toBeTruthy();
+});
+
+test('local engine: when the server agrees nothing is redrawn or re-downloaded', async ({ page, appURL }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
+  const calls = [];
+  page.on('request', r => { const u = new URL(r.url()); if (u.pathname.startsWith('/api/')) calls.push(u.pathname); });
+  await page.evaluate(() => { state.query = Object.freeze({ ...state.query, day: 'Monday', at: '14:00' }); return refresh(); });
+  await page.evaluate(() => { window.__card = document.querySelector('#rooms-container [data-room-key]'); });
+  await expect.poll(() => page.evaluate(() => state.snapshot.provisional)).toBe(false);
+  expect(await page.evaluate(() => window.__card === document.querySelector('#rooms-container [data-room-key]') && window.__card.isConnected)).toBe(true);
+  expect(calls).toContain('/api/rooms/all');
+  expect(calls).not.toContain('/api/schedule-data');
+});
+
+test('local engine: a room tap is confirmed with the same single pinned request as master', async ({ page, appURL }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
+  const calls = [];
+  page.on('request', r => { const u = new URL(r.url()); if (u.pathname.startsWith('/api/')) calls.push(u); });
+  await page.evaluate(() => { const r = state.allRoomsCache[0]; return openRoomDetail(r.building, r.room); });
+  expect(calls.map(u => u.pathname)).toEqual(['/api/room/schedule']);
+  expect([calls[0].searchParams.get('day'), calls[0].searchParams.get('at')]).toEqual(['Monday', '13:00']);
+});
+
+test('local engine: a change only in schedule info is still shown after agreement', async ({ page, appURL }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
+  await page.route('**/api/schedule-info', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), semester: 'Spring 2099' } });
+  });
+  await page.evaluate(() => { state.query = Object.freeze({ ...state.query, day: 'Monday', at: '14:00' }); return refresh(); });
+  await expect.poll(() => page.evaluate(() => state.snapshot.provisional)).toBe(false);
+  await expect(page.locator('#sidebar-semester')).toContainText('Spring 2099');
+});
+
 test('local engine: when the server disagrees (an upload elsewhere), its answer replaces the local one', async ({ page, appURL, request, server }) => {
   await page.goto(appURL + '?view=rooms');
   await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);

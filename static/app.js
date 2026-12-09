@@ -1980,31 +1980,33 @@ async function loadRoomDetail(key, building, room) {
   if (pinned) { params.set('day', ctx.day); params.set('at', ctx.at); }
   params.set('building', building);
   params.set('room', room);
+  // Instant local answer first (when eligible); the request below is exactly
+  // master's, and its answer replaces the local one unless they agree.
+  let provisional = null;
+  if (localEligible()) {
+    try {
+      provisional = localPacket('/api/room/schedule', params, localClock()).data;
+      if (Array.isArray(provisional?.classes)) { state.detailData = provisional; renderRoomDetail(provisional); }
+      else provisional = null;
+    } catch (_) { provisional = null; }
+  }
   try {
-    const packet = localEligible()
-      ? localPacket('/api/room/schedule', params, localClock())
-      : await reliability.request(`/api/room/schedule?${params}`, { signal: controller.signal });
+    const packet = await reliability.request(`/api/room/schedule?${params}`, { signal: controller.signal });
     if (controller.signal.aborted || state.detailRoom !== key) return;
     const meta = reliability.snapshotMetadata([packet]);
     const shown = state.snapshot;
     const coherent = shown === snapshot && !meta.offline && meta.verified && meta.version === shown.meta.version &&
       meta.context?.day === ctx.day && meta.context?.at === ctx.at && meta.context?.timezone === ctx.timezone &&
       meta.context?.preview === (pinned || ctx.preview) && Array.isArray(packet.data?.classes);
-    if (!coherent) return refresh();
+    if (!coherent) return refresh({ revalidate: Boolean(provisional) });
     // Later snapshot renders keep showing this room without another request.
-    const local = Boolean(packet.local && shown.raw);
-    state.snapshot = { ...shown, detailKey: key, detail: packet.data, ...(local ? {
-      provisional: true,
-      viewKey: JSON.stringify([reliability.queryParams(shown.query, true).toString(), key, shown.buildingKey]),
-      signature: snapshotSignature([shown.meta.context, shown.raw.buildings, shown.raw.available, shown.raw.roster, packet.data, shown.raw.heatmap]),
-    } : {}) };
+    state.snapshot = { ...shown, detailKey: key, detail: packet.data };
     state.detailData = packet.data;
-    renderRoomDetail(packet.data);
-    // A local detail answer is confirmed by the server like any interaction.
-    if (local) confirmLocalAnswer();
+    if (!provisional || canonicalJSON(provisional) !== canonicalJSON(packet.data)) renderRoomDetail(packet.data);
   } catch (error) {
     if (error.kind === 'cancelled' || controller.signal.aborted || state.detailRoom !== key) return;
-    return refresh();
+    // Never leave an unconfirmed local answer standing: let the server decide.
+    return refresh({ revalidate: Boolean(provisional) });
   } finally {
     if (detailController === controller) detailController = null;
   }
@@ -2556,7 +2558,13 @@ function renderSnapshot() {
     if (!$('find-room-modal')?.classList.contains('hidden')) renderFindRoom(state.allRoomsData);
     if (state.detailRoom && snapshot.detailKey === state.detailRoom) {
       if (snapshot.detail) { state.detailData = snapshot.detail; renderRoomDetail(snapshot.detail); }
-      else { setText('rds-status', 'Not in current schedule'); setText('rds-list', 'This room is not in the current schedule. Your saved pin is retained.'); $('room-free-window')?.classList.add('hidden'); }
+      else {
+        // Clear everything a previous (e.g. local) answer drew for this room.
+        state.detailData = null;
+        setText('rds-status', 'Not in current schedule'); setText('rds-list', 'This room is not in the current schedule. Your saved pin is retained.');
+        setText('rds-summary', ''); setText('rds-timeline', '');
+        $('rds-capacity')?.classList.add('hidden'); $('room-free-window')?.classList.add('hidden');
+      }
     }
     if (isSearchPanelOpen()) {
       const mobile = isMobileSearchOpen();
@@ -2655,15 +2663,51 @@ function localPacket(path, params, clock) {
   }
 }
 
-// Stable comparison of what a snapshot shows (data and effective context).
+// JSON with object keys sorted (array order kept): Flask sorts keys, the
+// engine builds them in insertion order, and equal answers must compare equal.
+function canonicalJSON(value) {
+  return JSON.stringify(value, (_, v) => (v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v));
+}
+
+// Everything a snapshot shows: data, effective context, schedule info and
+// whether it is a live or last-known answer.
 function snapshotSignature(parts) {
-  return JSON.stringify(parts);
+  return canonicalJSON(parts);
 }
 
 /** Ask the server for the same view in the background; redraw only if it differs. */
 function confirmLocalAnswer() {
   if (['invalid', 'window-ended'].includes(state.requestState)) return;
   refresh({ revalidate: true, confirm: true });
+}
+
+function publishSnapshot(snapshot) {
+  state.snapshot = snapshot;
+  state.buildingsData = snapshot.raw.buildings;
+  state.allRoomsCache = snapshot.raw.roster;
+  state.allRoomsCacheReady = true;
+  state.allRoomsCacheKey = reliability.queryParams(snapshot.query).toString();
+  state.allRoomsData = snapshot.raw.roster.filter(room => room.empty !== false && room.matches_requested_window !== false);
+  state.lastRoomsData = snapshot.freeAllDay ? snapshot.raw.available.filter(room => room.minutes_until_next === null) : snapshot.raw.available;
+}
+
+function restoreConfirmedSnapshot() {
+  const confirmed = state.confirmedSnapshot;
+  if (confirmed) publishSnapshot(confirmed);
+  else {
+    state.snapshot = null;
+    state.buildingsData = []; state.allRoomsCache = []; state.allRoomsData = []; state.lastRoomsData = [];
+    state.allRoomsCacheReady = false;
+  }
+  // The open room sheet showed the unconfirmed answer: clear it unless the
+  // restored snapshot holds this very room.
+  if (state.detailRoom && confirmed?.detailKey !== state.detailRoom) {
+    state.detailData = null;
+    const [building, room] = splitDetailRoom(state.detailRoom);
+    showRoomDetail(building, room);
+  }
+  if (confirmed) renderSnapshot();
 }
 
 async function refresh({coherenceRetry = false, revalidate = false, confirm = false} = {}) {
@@ -2741,11 +2785,11 @@ async function refresh({coherenceRetry = false, revalidate = false, confirm = fa
         const liveAt = live ? Date.now() : local ? previous.liveAt : null;
         const raw = { buildings: buildings.data, available: available.data, roster: roster.data, heatmap: heatmap?.data || null };
         const viewKey = JSON.stringify([reliability.queryParams(query, true).toString(), detailKey, buildingKey]);
-        const signature = snapshotSignature([meta.context, raw.buildings, raw.available, raw.roster, detail?.data || null, raw.heatmap]);
+        const signature = snapshotSignature([meta.context, meta.offline, info.data, raw.buildings, raw.available, raw.roster, detail?.data || null, raw.heatmap]);
         if (confirm && previous?.provisional && previous.viewKey === viewKey && previous.signature === signature) {
           // The server agrees with the instant local answer: keep the screen,
           // just record the live confirmation.
-          state.snapshot = { ...previous, meta, liveAt, provisional: false, acceptedAt: Date.now(), info: info.data, infoFetchedAt: info.fetchedAt };
+          state.snapshot = state.confirmedSnapshot = { ...previous, meta, liveAt, provisional: false, acceptedAt: Date.now(), info: info.data, infoFetchedAt: info.fetchedAt };
           state.requestState = meta.offline ? 'offline' : !meta.verified ? 'unverified' : roster.data.length ? 'success' : 'empty';
           renderDataStatus();
           if (live) syncLocalSchedule(meta.version);
@@ -2757,26 +2801,28 @@ async function refresh({coherenceRetry = false, revalidate = false, confirm = fa
           // the server serves (e.g. a same-version re-export). Replace it.
           invalidateLocalSchedule();
         }
-        const snapshot = {query, meta, liveAt, provisional: local, signature, viewKey, raw, acceptedAt:Date.now(), info:info.data, infoFetchedAt:info.fetchedAt, detailKey, detail:detail?.data || null, buildingKey, heatmap:heatmap && (!meta.version || heatmap.version === meta.version) ? heatmap.data : null};
+        const snapshot = {query, meta, liveAt, provisional: local, signature, viewKey, raw, freeAllDay: state.freeAllDay, acceptedAt:Date.now(), info:info.data, infoFetchedAt:info.fetchedAt, detailKey, detail:detail?.data || null, buildingKey, heatmap:heatmap && (!meta.version || heatmap.version === meta.version) ? heatmap.data : null};
         // Publish caches only after the entire generation and context have passed.
-        state.snapshot = snapshot;
-        state.buildingsData = buildings.data;
-        state.allRoomsCache = roster.data;
-        state.allRoomsCacheReady = true;
-        state.allRoomsCacheKey = key;
-        state.allRoomsData = roster.data.filter(room => room.empty !== false && room.matches_requested_window !== false);
-        state.lastRoomsData = state.freeAllDay ? available.data.filter(room => room.minutes_until_next === null) : available.data;
+        publishSnapshot(snapshot);
+        if (!local) state.confirmedSnapshot = snapshot;
         state.requestState = meta.offline ? 'offline' : !meta.verified ? 'unverified' : roster.data.length ? 'success' : 'empty';
         renderSnapshot();
         if (live) syncLocalSchedule(meta.version);
       });
       // Confirm an instant local answer with the server (in the background).
       if (local && refreshGeneration.current(ticket)) setTimeout(() => {
-        if (state.snapshot?.provisional && state.snapshot.query === query) confirmLocalAnswer();
+        // Not if anything newer (e.g. a scheduled refresh) has started since.
+        if (refreshGeneration.current(ticket) && state.snapshot?.provisional && state.snapshot.query === query) confirmLocalAnswer();
       }, 0);
     } catch (error) {
       if (!refreshGeneration.current(ticket)) return;
-      if (error.kind === 'inconsistent' && !coherenceRetry) return refresh({coherenceRetry:true});
+      // A local answer that fails (an ended window on a clock a second ahead,
+      // say) is never final: the server decides.
+      if (local) return refresh({ revalidate: true });
+      if (error.kind === 'inconsistent' && !coherenceRetry) return refresh({coherenceRetry:true, confirm});
+      // A failed confirmation must not leave an unconfirmed answer standing:
+      // fall back to the last server-backed snapshot, as master would show.
+      if (state.snapshot?.provisional) restoreConfirmedSnapshot();
       state.requestState = error.kind || (navigator.onLine === false ? 'offline' : 'error');
       state.requestError = error.message || 'Could not load the schedule. Please retry.';
       if (['invalid', 'window-ended'].includes(state.requestState)) setText('query-error', state.requestError);
