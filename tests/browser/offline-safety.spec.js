@@ -297,12 +297,14 @@ test('an open tab that goes offline keeps its last live answer, labelled last kn
   expect(await page.evaluate(() => [state.snapshot.query.day, state.snapshot.meta.context.at])).toEqual(['', '13:00']);
   expect(await page.evaluate(() => state.allRoomsCache.map(r => [r.room, r.empty]))).toEqual(live);
 });
-test('a server error while online is an error, not an offline answer', async ({ page, appURL }) => {
+test('a server error while online is an error, not an offline answer', async ({ page, context, appURL }) => {
   await page.goto(appURL + '?view=rooms');
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  // Whether or not the worker controls the tab yet, its requests must be stubbed too.
+  await page.evaluate(() => navigator.serviceWorker.ready);
   // The availability endpoints the refresh calls answer 503: a server
   // problem, which must not be dressed up as an offline last-known answer.
-  await page.route('**/api/rooms/all*', route => route.fulfill({ status: 503, json: { error: 'down' } }));
+  await context.route('**/api/rooms/all*', route => route.fulfill({ status: 503, json: { error: 'down' } }));
   await page.evaluate(() => scheduledRefresh());
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'error');
   await expect(page.locator('#data-status-text')).toContainText('temporarily unavailable');
