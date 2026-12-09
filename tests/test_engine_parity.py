@@ -164,6 +164,8 @@ def test_engine_matches_flask_on_python_parsing_edge_cases(tmp_path):
         {'at': '09:00', 'for': '1_000'}, {'for': '1_0'}, {'for': '１２０'}, {'for': ' +30 '}, {'for': '3__0'},
         {'at': '０９:３０'}, {'at': '9:5'}, {'at': ' 13:00 '}, {'at': '24:00'}, {'at': '٠٩:٠٠'},
         {'until': '１４:００'}, {'at': '09:00', 'until': '09:00'}, {'until': '14:00 '},
+        # Python str.strip() whitespace, not JavaScript trim(): U+FEFF is kept, U+0085/U+001C stripped.
+        {'day': '\ufeff2'}, {'day': '\x852\x1c'}, {'at': '\u300013:00\x85'}, {'for': '\x1f60'}, {'for': '\ufeff60'},
     ]
     cases = [{'path': path, 'query': q, 'clock': clock} for q in queries
              for path in ('/api/rooms/all', '/api/buildings')]
@@ -172,3 +174,14 @@ def test_engine_matches_flask_on_python_parsing_edge_cases(tmp_path):
             cases.append({'path': '/api/room/schedule', 'clock': clock,
                           'query': {'building': 'KUPF', 'room': '207', '_weekday': weekday, **extra}})
     assert_parity(app.test_client(), cases)
+
+
+def test_schedule_data_embeds_the_schedule_info_payload(tmp_path):
+    app = create_app([entry('09:00', '10:00'), entry('11:00', '12:00', room='315', days=(3,))],
+                     visit_db_path=str(tmp_path / 'visits.sqlite3'))
+    client = app.test_client()
+    for weekday in (0, 3, 6):
+        with patch('app.get_current_time', return_value=(weekday, time(12, 0))):
+            data = client.get('/api/schedule-data').get_json()
+            info = client.get('/api/schedule-info').get_json()
+        assert data['info'] == info

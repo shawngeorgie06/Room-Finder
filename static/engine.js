@@ -95,16 +95,21 @@
     while (ND.test(String.fromCodePoint(cp - 1))) cp -= 1;
     return (ch.codePointAt(0) - cp) % 10;
   }
+  // str.strip(): Python's whitespace set (str.isspace), which differs from
+  // String.prototype.trim — e.g. U+FEFF is not whitespace, U+001C–U+001F and U+0085 are.
+  const PY_SPACE = '[\\t\\n\\v\\f\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]';
+  const PY_STRIP = new RegExp(`^${PY_SPACE}+|${PY_SPACE}+$`, 'g');
+  const pyStrip = text => text.replace(PY_STRIP, '');
   const asciiDigits = text => Array.from(text, ch => (ND.test(ch) ? String(digitValue(ch)) : ch)).join('');
   /** Python int(text): surrounding whitespace, a sign, Nd digits with single underscores between. */
   function pyInt(text) {
-    const s = String(text).trim();
+    const s = pyStrip(String(text));
     if (!/^[+-]?\p{Nd}+(?:_\p{Nd}+)*$/u.test(s)) return null;
     return Number(asciiDigits(s).replace(/_/g, ''));
   }
   function parseDay(text) {
     if (!text) return null;
-    const s = text.trim().toLowerCase();
+    const s = pyStrip(text).toLowerCase();
     // Own-property lookup only: "constructor" is not a weekday.
     if (Object.prototype.hasOwnProperty.call(DAY_INDEX, s)) return DAY_INDEX[s];
     const d = pyInt(s);
@@ -112,7 +117,7 @@
   }
   function parseAt(text) {
     // datetime.strptime(text.strip(), '%H:%M') with Python's Unicode \d.
-    const m = text ? /^(2[0-3]|[01]\p{Nd}|\p{Nd}):([0-5]\p{Nd}|\p{Nd})$/u.exec(text.trim()) : null;
+    const m = text ? /^(2[0-3]|[01]\p{Nd}|\p{Nd}):([0-5]\p{Nd}|\p{Nd})$/u.exec(pyStrip(text)) : null;
     if (!m) return null;
     const h = Number(asciiDigits(m[1])), min = Number(asciiDigits(m[2]));
     return h < 24 && min < 60 ? h * 60 + min : null;
@@ -139,7 +144,7 @@
     if (path === '/api/room/schedule' && params.has('_weekday')) {
       const raw = params.get('_weekday'), override = parseDay(raw);
       // app.py: raw.strip().lstrip('+-').isdigit() and parse_day_param(raw) is not None.
-      if (!pyIsDigit(raw.trim().replace(/^[+-]+/, '')) || override === null) {
+      if (!pyIsDigit(pyStrip(raw).replace(/^[+-]+/, '')) || override === null) {
         throw problem(400, { error: '_weekday must be an integer from 0 to 6', error_code: 'invalid_weekday' });
       }
       weekday = override;
@@ -186,7 +191,7 @@
   }
 
   function roomSchedule(index, params, ctx) {
-    const building = (params.get('building') || '').trim(), roomId = (params.get('room') || '').trim();
+    const building = pyStrip(params.get('building') || ''), roomId = pyStrip(params.get('room') || '');
     if (!building || !roomId) throw problem(400, { error: 'building and room are required' });
     const room = index.byKey.get(`${building}\u0000${roomId}`);
     if (!room) throw problem(404, { error: 'Room not found in the active schedule' });
@@ -210,7 +215,7 @@
   }
 
   function heatmap(index, params) {
-    const building = (params.get('building') || '').trim();
+    const building = pyStrip(params.get('building') || '');
     if (!building) throw problem(400, { error: 'building is required' });
     const rooms = index.byBuilding.get(building);
     if (!rooms) throw problem(404, { error: `No rooms found for building ${building}.` });

@@ -225,7 +225,7 @@ test('local engine: filters, buildings, rooms and heatmaps answer without reques
   page.on('request', r => { const u = new URL(r.url()); if (u.pathname.startsWith('/api/')) calls.push(u.pathname); });
   await page.goto(appURL + '?view=rooms');
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
-  expect(calls.sort()).toEqual(['/api/schedule-data', '/api/schedule-info']);
+  expect(calls).toEqual(['/api/schedule-data']); // one atomic request (schedule + info)
   calls.length = 0;
   await page.evaluate(async () => {
     state.query = Object.freeze({ ...state.query, day: 'Tuesday', at: '10:30', for: 60 });
@@ -622,6 +622,35 @@ test('local engine: live answers use the server clock when the device clock is w
   // Matches what the server itself computes for "now".
   const server = await page.evaluate(async () => (await fetch('/api/rooms/all')).json());
   expect(await page.evaluate(() => state.allRoomsCache.map(r => [r.room, r.empty]))).toEqual(server.map(r => [r.room, r.empty]));
+});
+
+test('local engine: a live window is validated on the server clock on a cold load', async ({ page, appURL }) => {
+  // Device says 14:35; the server says 13:00, so a window until 14:00 is still open.
+  await page.clock.setFixedTime(new Date('2026-10-05T18:35:00Z'));
+  await page.goto(appURL + '?view=rooms&until=14:00');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  expect(await page.evaluate(() => state.snapshot.meta.context.at)).toBe('13:00');
+});
+
+test('local engine: a newer schedule found mid filter-change is still shown', async ({ page, appURL, request, server }) => {
+  let release, hold = false;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/schedule-data', async route => { if (hold) await gate; await route.fallback(); });
+  await page.goto(appURL + '?view=rooms');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  const before = await page.evaluate(() => state.snapshot.meta.version);
+  const uploaded = await request.post('/api/upload-schedule', {multipart:{password:server.uploadPassword,file:{name:'next.csv',mimeType:'text/csv',buffer:Buffer.from(VALID_CSV)}}});
+  const after = (await uploaded.json()).schedule_version;
+  expect(after).not.toBe(before);
+  hold = true;
+  await page.evaluate(() => { window.__revalidation = scheduledRefresh(); });
+  await expect.poll(() => page.evaluate(() => Boolean(localSchedule.pending))).toBe(true);
+  // The filter change answers at once from the still-fresh previous copy.
+  await page.evaluate(() => { state.query = Object.freeze({ ...state.query, day: 'Tuesday' }); return refresh(); });
+  expect(await page.evaluate(() => state.snapshot.meta.version)).toBe(before);
+  release();
+  await expect.poll(() => page.evaluate(() => state.snapshot.meta.version)).toBe(after);
+  expect(await page.evaluate(() => state.snapshot.query.day)).toBe('Tuesday');
 });
 
 test('local engine: an upload is not overwritten by a revalidation that started before it', async ({page,appURL,server}) => {

@@ -899,12 +899,18 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
         Everything the availability APIs derive comes from these fields, so
         static/engine.js can answer rooms/buildings/detail/heatmap locally with
         identical output. Repeated course/title/instructor text is interned.
+        It also embeds the /api/schedule-info payload, so the copy and its
+        info are one atomic response (and one service-worker cache entry).
         """
+        weekday, _ = get_current_time()
+        today = datetime.now(EASTERN).date()
         # Keyed by the snapshot object, not its version: the version hash ignores
         # row order, which room detail preserves for classes with equal starts.
+        # The day is part of the key because the embedded info depends on it.
+        key = (weekday, today)
         cached = schedule_data_cache.get('body')
-        if cached is not None and cached[0] is state:
-            return cached[1], cached[2]
+        if cached is not None and cached[0] is state and cached[1] == key:
+            return cached[2], cached[3]
         strings, string_ids = [], {}
 
         def intern(value):
@@ -935,10 +941,11 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
         body = json.dumps({
             'format': 1, 'version': state.version, 'strings': strings,
             'building_codes': sorted({b for b, _ in by_room}), 'buildings': buildings, 'rooms': rooms,
+            'info': _schedule_info_payload(state, weekday, today),
         }, separators=(',', ':'))
         # The ETag covers the exact bytes (order, metadata), not just the version.
         etag = hashlib.sha256(body.encode('utf-8')).hexdigest()
-        schedule_data_cache['body'] = (state, body, etag)  # one active schedule
+        schedule_data_cache['body'] = (state, key, body, etag)  # one active schedule and day
         return body, etag
 
     @app.route(SCHEDULE_DATA_ENDPOINT)
@@ -1022,17 +1029,10 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
             download_name=f'Course_Schedule_{term_str}{ext}'
         )
 
-    @app.route("/api/schedule-info")
-    def schedule_info():
-        entries = g.schedule_entries
-        buildings = set(e['building'] for e in entries)
-        rooms = set((e['building'], e['room']) for e in entries)
-        weekday, _ = get_current_time()
-        has_classes_today = any(weekday in e['days'] for e in entries)
-        today = datetime.now(EASTERN).date()
-        state = g.schedule_snapshot
+    def _schedule_info_payload(state, weekday, today):
+        entries = state.entries
         term = state.term
-        return jsonify({
+        return {
             'filename': state.filename,
             'loaded_at': state.activated_at,
             'activated_at': state.activated_at,
@@ -1040,16 +1040,21 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
             'source_filename': state.source_filename,
             'source_exported_at': state.source_exported_at,
             'entries': len(entries),
-            'schedule_version': g.schedule_version,
-            'buildings': len(buildings),
-            'rooms': len(rooms),
+            'schedule_version': state.version,
+            'buildings': len({e['building'] for e in entries}),
+            'rooms': len({(e['building'], e['room']) for e in entries}),
             'semester': _term_label(term),
             'stale': _is_stale(term, today),
             'status': _schedule_status(term, today),
             'in_session': _in_session(term, today),
             'expected_semester': _term_label(_expected_term(today)),
-            'has_classes_today': has_classes_today,
-        })
+            'has_classes_today': any(weekday in e['days'] for e in entries),
+        }
+
+    @app.route("/api/schedule-info")
+    def schedule_info():
+        weekday, _ = get_current_time()
+        return jsonify(_schedule_info_payload(g.schedule_snapshot, weekday, datetime.now(EASTERN).date()))
 
     @app.route("/api/upload-schedule", methods=["POST", "OPTIONS"])
     @_protected_required('UPLOAD_PASSWORD', allow_form=True)

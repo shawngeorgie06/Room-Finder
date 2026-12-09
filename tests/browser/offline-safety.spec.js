@@ -289,8 +289,7 @@ test('visitor identity and counting survive repeated service-worker-controlled h
 test('an offline reload keeps last-known availability from the cached schedule', async ({ page, context, appURL }) => {
   await openPublicHome(page, appURL);
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
-  // Refresh once under worker control so the schedule copy reaches CacheStorage.
-  await page.evaluate(() => scheduledRefresh());
+  // First visit: once the worker takes control the app stores a copy itself.
   await expect.poll(async () => (await cacheEntries(page)).some(({ url }) => new URL(url).pathname === '/api/schedule-data')).toBe(true);
   const live = await page.evaluate(() => state.allRoomsCache.length);
   await context.setOffline(true);
@@ -301,13 +300,29 @@ test('an offline reload keeps last-known availability from the cached schedule',
   await expect(page.locator('#rooms-container')).not.toContainText('Schedule not loaded');
 });
 
-test('an open tab that goes offline is labelled last known, never live', async ({ page, context, appURL }) => {
+test('an open tab that goes offline answers as of retrieval, labelled last known', async ({ page, context, appURL }) => {
   await page.goto(appURL + '?view=rooms');
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  const live = await page.evaluate(() => state.allRoomsCache.map(r => [r.room, r.empty]));
   await context.setOffline(true);
-  // Within the freshness window, a refresh must still notice it is offline.
+  // Two hours later, still offline: the answer must describe the retrieval
+  // moment (like a replayed response), not a fresh calculation for 3 PM.
+  await page.clock.setFixedTime(new Date('2026-10-05T19:00:00Z'));
   await page.evaluate(() => refresh());
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'offline');
-  expect(await page.evaluate(() => [state.snapshot.meta.offline, state.allRoomsCache.length > 0])).toEqual([true, true]);
-  await expect(page.locator('#query-context')).toContainText('Last known');
+  expect(await page.evaluate(() => [state.snapshot.meta.offline, state.snapshot.meta.context.at])).toEqual([true, '13:00']);
+  expect(await page.evaluate(() => state.allRoomsCache.map(r => [r.room, r.empty]))).toEqual(live);
+  await expect(page.locator('#query-context')).toContainText('Last known · Monday · 1:00 PM');
+});
+
+test('a server error while online is an error, not an offline answer', async ({ page, appURL }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  // The schedule answers 503 while other requests cannot connect: that is a
+  // server problem, and must not be dressed up as an offline last-known answer.
+  await page.route('**/api/**', route => route.abort('failed'));
+  await page.route('**/api/schedule-data', route => route.fulfill({ status: 503, json: { error: 'down' } }));
+  await page.evaluate(() => scheduledRefresh());
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'error');
+  expect(await page.evaluate(() => state.snapshot.meta.offline)).toBe(false);
 });
