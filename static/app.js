@@ -2579,6 +2579,7 @@ const localSchedule = {
   validatedAt: 0,       // device time of the last live confirmation (freshness)
   offline: false, clockOffsetMs: 0, clockKnown: false, retryAfter: 0, pending: null,
   epoch: 0, indexEpoch: -1, expectedVersion: null, expectedUntil: 0,
+  offlineEvents: 0,     // bumped by the browser 'offline' event
 };
 // After an upload, only the version it activated is acceptable (for a while).
 const expectedVersion = () => (Date.now() < localSchedule.expectedUntil ? localSchedule.expectedVersion : null);
@@ -2615,7 +2616,7 @@ function ensureLocalSchedule({ revalidate = false } = {}) {
 }
 
 async function loadLocalSchedule(epoch) {
-  const started = Date.now();
+  const started = Date.now(), offlineEvents = localSchedule.offlineEvents;
   let response;
   try {
     response = await fetch('/api/schedule-data', { cache: 'no-cache', signal: AbortSignal.timeout?.(12000) });
@@ -2669,8 +2670,11 @@ async function loadLocalSchedule(epoch) {
     discard();
   }
   if (!replay) localSchedule.expectedVersion = null;
-  localSchedule.offline = replay;
-  localSchedule.validatedAt = replay ? 0 : Date.now();
+  // The browser went offline while this load was in flight: the copy is
+  // genuine and was just retrieved, but it is no longer live.
+  const wentOffline = localSchedule.offlineEvents !== offlineEvents || navigator.onLine === false;
+  localSchedule.offline = replay || wentOffline;
+  localSchedule.validatedAt = localSchedule.offline ? 0 : Date.now();
   localSchedule.retrievedAtMs = replay ? retrievedAtMs : Date.now() + localSchedule.clockOffsetMs;
   return localSchedule;
 }
@@ -2886,6 +2890,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 window.addEventListener('online', scheduledRefresh);
 window.addEventListener('offline', () => {
   localSchedule.validatedAt = 0; // never present the in-memory copy as live while offline
+  localSchedule.offlineEvents += 1;
   if (!['invalid', 'window-ended'].includes(state.requestState)) state.requestState = 'offline';
   renderDataStatus();
 });

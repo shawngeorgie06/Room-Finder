@@ -326,3 +326,18 @@ test('a server error while online is an error, not an offline answer', async ({ 
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'error');
   expect(await page.evaluate(() => state.snapshot.meta.offline)).toBe(false);
 });
+
+test('going offline while the schedule downloads keeps the result labelled last known', async ({ page, context, appURL }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/schedule-data', async route => { const response = await route.fetch(); await gate; await route.fulfill({ response }); });
+  await page.evaluate(() => { window.__pending = scheduledRefresh(); });
+  await expect.poll(() => page.evaluate(() => Boolean(localSchedule.pending))).toBe(true);
+  await context.setOffline(true);
+  release();
+  await page.evaluate(() => window.__pending);
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'offline');
+  expect(await page.evaluate(() => [state.snapshot.meta.offline, localScheduleFresh()])).toEqual([true, false]);
+});
