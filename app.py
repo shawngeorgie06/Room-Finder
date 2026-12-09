@@ -341,6 +341,12 @@ def _make_snapshot(entries, record=None):
         record.source_exported_at if record else None, _record_key(record) if record else None,
     )
 
+def eastern_day():
+    """(weekday, date) from ONE Eastern clock read, so they never straddle midnight."""
+    now = datetime.now(EASTERN)
+    return now.weekday(), now.date()
+
+
 def get_current_time():
     """Returns (weekday_int, time_object) in Eastern time."""
     now = datetime.now(EASTERN)
@@ -415,6 +421,7 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # schedule exports are ~2 MB; 10 MB is gene
 # the upload endpoint and only for the Banner origin.
 BANNER_ORIGIN = 'https://generalssb-prod.ec.njit.edu'
 UPLOAD_ENDPOINT = '/api/upload-schedule'
+SCHEDULE_DATA_ENDPOINT = '/api/schedule-data'
 PROTECTED_ENDPOINTS = {UPLOAD_ENDPOINT, '/api/export-schedule', '/admin/visits'}
 ANALYTICS_PREFERENCE_ENDPOINT = '/privacy/analytics'
 ANALYTICS_OPT_OUT_COOKIE = 'room_finder_analytics'
@@ -594,7 +601,7 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
 
     @app.before_request
     def prepare_availability_context():
-        if request.path not in availability_paths | {'/api/schedule-info', '/api/heatmap', '/api/terms'}:
+        if request.path not in availability_paths | {'/api/schedule-info', '/api/heatmap', '/api/terms', SCHEDULE_DATA_ENDPOINT}:
             return
         with _schedule_lock:
             if auto_loaded:
@@ -660,6 +667,12 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
 
     @app.after_request
     def add_availability_headers(response):
+        if request.path.startswith('/api/'):
+            # Millisecond server time at response generation (304s included).
+            # Clients and the service worker use it to order copies (a late,
+            # older response must never replace a newer one), to describe
+            # offline answers, and to follow the server clock.
+            response.headers['X-Server-Time'] = str(int(time.time() * 1000))
         if hasattr(g, 'schedule_version'):
             response.headers['X-Schedule-Version'] = g.schedule_version
         if hasattr(g, 'query_context'):
@@ -890,6 +903,71 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
             'next_free_window':  next_free_window,
         })
 
+    schedule_data_cache = {}
+
+    def _schedule_data_body(state):
+        """Compact, content-addressed copy of the active schedule for the browser engine.
+
+        Everything the availability APIs derive comes from these fields, so
+        static/engine.js can answer rooms/buildings/detail/heatmap locally with
+        identical output. Repeated course/title/instructor text is interned.
+        It also embeds the /api/schedule-info payload, so the copy and its
+        info are one atomic response (and one service-worker cache entry).
+        """
+        weekday, today = eastern_day()
+        # Keyed by the snapshot object, not its version: the version hash ignores
+        # row order, which room detail preserves for classes with equal starts.
+        # The day is part of the key because the embedded info depends on it.
+        day_key = (weekday, today)
+        cached = schedule_data_cache.get('body')
+        if cached is not None and cached[0] is state and cached[1] == day_key:
+            return cached[2], cached[3]
+        strings, string_ids = [], {}
+
+        def intern(value):
+            value = value or ''
+            if value not in string_ids:
+                string_ids[value] = len(strings)
+                strings.append(value)
+            return string_ids[value]
+
+        by_room = {}
+        for entry in state.entries:
+            by_room.setdefault((entry['building'], entry['room']), []).append(entry)
+        rooms = []
+        for (building, room), entries in sorted(by_room.items()):
+            capacity = max((e['capacity'] for e in entries if e.get('capacity') is not None), default=None)
+            meta = registry.enrich_room({'building': building, 'room': room, 'capacity': capacity})
+            for key in ('building', 'room', 'capacity'):
+                meta.pop(key, None)
+            classes = [[
+                sum(1 << day for day in set(e['days'])),
+                e['time_start'].hour * 60 + e['time_start'].minute,
+                e['time_end'].hour * 60 + e['time_end'].minute,
+                intern(e.get('course', '')), intern(e.get('title', '')), intern(e.get('instructor', '')),
+            ] for e in entries]
+            rooms.append([building, room, capacity, meta, classes])
+        buildings = [registry.enrich_building({'building': code})['building_metadata']
+                     for code in sorted({b for b, _ in by_room})]
+        body = json.dumps({
+            'format': 1, 'version': state.version, 'strings': strings,
+            'building_codes': sorted({b for b, _ in by_room}), 'buildings': buildings, 'rooms': rooms,
+            'info': _schedule_info_payload(state, weekday, today),
+        }, separators=(',', ':'))
+        # The ETag covers the exact bytes (order, metadata), not just the version.
+        etag = hashlib.sha256(body.encode('utf-8')).hexdigest()
+        schedule_data_cache['body'] = (state, day_key, body, etag)  # one active schedule and day
+        return body, etag
+
+    @app.route(SCHEDULE_DATA_ENDPOINT)
+    def schedule_data_api():
+        body, etag = _schedule_data_body(g.schedule_snapshot)
+        response = Response(body, mimetype='application/json')
+        # Always revalidate; the ETag makes an unchanged schedule a tiny 304.
+        response.set_etag(etag)
+        response.headers['Cache-Control'] = 'no-cache'
+        return response.make_conditional(request)
+
     @app.route("/api/heatmap")
     def heatmap_api():
         """Per-building weekly occupancy: for each weekday and each hour
@@ -962,17 +1040,10 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
             download_name=f'Course_Schedule_{term_str}{ext}'
         )
 
-    @app.route("/api/schedule-info")
-    def schedule_info():
-        entries = g.schedule_entries
-        buildings = set(e['building'] for e in entries)
-        rooms = set((e['building'], e['room']) for e in entries)
-        weekday, _ = get_current_time()
-        has_classes_today = any(weekday in e['days'] for e in entries)
-        today = datetime.now(EASTERN).date()
-        state = g.schedule_snapshot
+    def _schedule_info_payload(state, weekday, today):
+        entries = state.entries
         term = state.term
-        return jsonify({
+        return {
             'filename': state.filename,
             'loaded_at': state.activated_at,
             'activated_at': state.activated_at,
@@ -980,16 +1051,21 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
             'source_filename': state.source_filename,
             'source_exported_at': state.source_exported_at,
             'entries': len(entries),
-            'schedule_version': g.schedule_version,
-            'buildings': len(buildings),
-            'rooms': len(rooms),
+            'schedule_version': state.version,
+            'buildings': len({e['building'] for e in entries}),
+            'rooms': len({(e['building'], e['room']) for e in entries}),
             'semester': _term_label(term),
             'stale': _is_stale(term, today),
             'status': _schedule_status(term, today),
             'in_session': _in_session(term, today),
             'expected_semester': _term_label(_expected_term(today)),
-            'has_classes_today': has_classes_today,
-        })
+            'has_classes_today': any(weekday in e['days'] for e in entries),
+        }
+
+    @app.route("/api/schedule-info")
+    def schedule_info():
+        weekday, today = eastern_day()
+        return jsonify(_schedule_info_payload(g.schedule_snapshot, weekday, today))
 
     @app.route("/api/upload-schedule", methods=["POST", "OPTIONS"])
     @_protected_required('UPLOAD_PASSWORD', allow_form=True)
