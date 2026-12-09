@@ -913,9 +913,9 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
         # Keyed by the snapshot object, not its version: the version hash ignores
         # row order, which room detail preserves for classes with equal starts.
         # The day is part of the key because the embedded info depends on it.
-        key = (weekday, today)
+        day_key = (weekday, today)
         cached = schedule_data_cache.get('body')
-        if cached is not None and cached[0] is state and cached[1] == key:
+        if cached is not None and cached[0] is state and cached[1] == day_key:
             return cached[2], cached[3]
         strings, string_ids = [], {}
 
@@ -951,7 +951,7 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
         }, separators=(',', ':'))
         # The ETag covers the exact bytes (order, metadata), not just the version.
         etag = hashlib.sha256(body.encode('utf-8')).hexdigest()
-        schedule_data_cache['body'] = (state, key, body, etag)  # one active schedule and day
+        schedule_data_cache['body'] = (state, day_key, body, etag)  # one active schedule and day
         return body, etag
 
     @app.route(SCHEDULE_DATA_ENDPOINT)

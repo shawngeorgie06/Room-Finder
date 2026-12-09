@@ -286,11 +286,11 @@ test('visitor identity and counting survive repeated service-worker-controlled h
   expect(Number(counts[1])).toBe(1);
 });
 
-test('an offline reload keeps last-known availability from the cached schedule', async ({ page, context, appURL }) => {
+test('a first-visit offline reload keeps last-known availability', async ({ page, context, appURL }) => {
   await openPublicHome(page, appURL);
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
-  // First visit: once the worker takes control the app stores a copy itself.
-  await expect.poll(async () => (await cacheEntries(page)).some(({ url }) => new URL(url).pathname === '/api/schedule-data')).toBe(true);
+  // First visit: once the worker takes control the app refreshes through it.
+  await expect.poll(async () => (await cacheEntries(page)).some(({ url }) => new URL(url).pathname === '/api/rooms/all')).toBe(true);
   const live = await page.evaluate(() => state.allRoomsCache.length);
   await context.setOffline(true);
   await page.goto(appURL + '?view=rooms');
@@ -300,21 +300,17 @@ test('an offline reload keeps last-known availability from the cached schedule',
   await expect(page.locator('#rooms-container')).not.toContainText('Schedule not loaded');
 });
 
-test('an open tab that goes offline answers as of retrieval, labelled last known', async ({ page, context, appURL }) => {
+test('an open tab that goes offline keeps its last live answer, labelled last known', async ({ page, context, appURL }) => {
   await page.goto(appURL + '?view=rooms');
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
   const live = await page.evaluate(() => state.allRoomsCache.map(r => [r.room, r.empty]));
   await context.setOffline(true);
-  // Two hours later, still offline: the answer must describe the retrieval
-  // moment (like a replayed response), not a fresh calculation for 3 PM.
-  await page.clock.setFixedTime(new Date('2026-10-05T19:00:00Z'));
-  await page.evaluate(() => refresh());
-  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'offline');
-  expect(await page.evaluate(() => [state.snapshot.meta.offline, state.snapshot.meta.context.at])).toEqual([true, '13:00']);
+  // Never answered locally offline, and never relabelled as live.
+  await page.evaluate(() => { state.query = Object.freeze({ ...state.query, day: 'Tuesday' }); return refresh(); });
+  await expect(page.locator('#data-status')).not.toHaveAttribute('data-state', /success|loading|refreshing/);
+  expect(await page.evaluate(() => [state.snapshot.query.day, state.snapshot.meta.context.at])).toEqual(['', '13:00']);
   expect(await page.evaluate(() => state.allRoomsCache.map(r => [r.room, r.empty]))).toEqual(live);
-  await expect(page.locator('#query-context')).toContainText('Last known · Monday · 1:00 PM');
 });
-
 test('a server error while online is an error, not an offline answer', async ({ page, appURL }) => {
   await page.goto(appURL + '?view=rooms');
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
@@ -327,27 +323,12 @@ test('a server error while online is an error, not an offline answer', async ({ 
   expect(await page.evaluate(() => state.snapshot.meta.offline)).toBe(false);
 });
 
-test('going offline while the schedule downloads keeps the result labelled last known', async ({ page, context, appURL }) => {
-  await page.goto(appURL + '?view=rooms');
-  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
-  let release;
-  const gate = new Promise(resolve => { release = resolve; });
-  await page.route('**/api/schedule-data', async route => { const response = await route.fetch(); await gate; await route.fulfill({ response }); });
-  await page.evaluate(() => { window.__pending = scheduledRefresh(); });
-  await expect.poll(() => page.evaluate(() => Boolean(localSchedule.pending))).toBe(true);
-  await context.setOffline(true);
-  release();
-  await page.evaluate(() => window.__pending);
-  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'offline');
-  expect(await page.evaluate(() => [state.snapshot.meta.offline, localScheduleFresh()])).toEqual([true, false]);
-});
-
 test('an offline reload describes the moment the copy was generated, on the server clock', async ({ page, context, appURL }) => {
   // The device runs 95 minutes ahead of the server (13:00 ET).
   await page.clock.setFixedTime(new Date('2026-10-05T18:35:00Z'));
   await openPublicHome(page, appURL);
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
-  await expect.poll(async () => (await cacheEntries(page)).some(({ url }) => new URL(url).pathname === '/api/schedule-data')).toBe(true);
+  await expect.poll(async () => (await cacheEntries(page)).some(({ url }) => new URL(url).pathname === '/api/rooms/all')).toBe(true);
   const live = await page.evaluate(() => state.allRoomsCache.map(r => [r.room, r.empty]));
   await context.setOffline(true);
   await page.goto(appURL + '?view=rooms');
@@ -356,16 +337,3 @@ test('an offline reload describes the moment the copy was generated, on the serv
   expect(await page.evaluate(() => state.allRoomsCache.map(r => [r.room, r.empty]))).toEqual(live);
 });
 
-test('the worker never replaces a newer stored API copy with an older response', async ({ page, appURL }) => {
-  await openPublicHome(page, appURL);
-  const result = await page.evaluate(async name => {
-    const cache = await caches.open(name);
-    const future = new Response('{"marker":"newer"}', { headers: { 'Content-Type': 'application/json', 'X-Server-Time': String(Date.parse('2030-01-01T00:00:00Z')) } });
-    await cache.put(new Request(location.origin + '/api/schedule-info'), future);
-    const live = await fetch('/api/schedule-info');           // generated at the (earlier) server time
-    await live.json();
-    await new Promise(resolve => setTimeout(resolve, 200));   // let the worker's store step run
-    return (await (await cache.match(new Request(location.origin + '/api/schedule-info'))).json()).marker;
-  }, currentCache);
-  expect(result).toBe('newer');
-});

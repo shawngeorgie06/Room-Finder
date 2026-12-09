@@ -185,3 +185,12 @@ def test_schedule_data_embeds_the_schedule_info_payload(tmp_path):
             data = client.get('/api/schedule-data').get_json()
             info = client.get('/api/schedule-info').get_json()
         assert data['info'] == info
+
+
+def test_unchanged_schedule_data_is_served_from_the_body_cache(tmp_path):
+    app = create_app([entry('09:00', '10:00')], visit_db_path=str(tmp_path / 'visits.sqlite3'))
+    client = app.test_client()
+    first = client.get('/api/schedule-data')
+    with patch('app.json.dumps', side_effect=AssertionError('schedule-data body rebuilt')):
+        again = client.get('/api/schedule-data', headers={'If-None-Match': first.headers['ETag']})
+    assert again.status_code == 304

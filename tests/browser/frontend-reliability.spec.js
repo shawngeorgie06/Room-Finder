@@ -227,7 +227,9 @@ test('local engine: filters, buildings, rooms and heatmaps answer without reques
   page.on('request', r => { const u = new URL(r.url()); if (u.pathname.startsWith('/api/')) calls.push(u.pathname); });
   await page.goto(appURL + '?view=rooms');
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
-  expect(calls).toEqual(['/api/schedule-data']); // one atomic request (schedule + info)
+  // The live load is the usual per-endpoint refresh; the copy follows once.
+  await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
+  expect(calls.filter(p => p === '/api/schedule-data')).toHaveLength(1);
   calls.length = 0;
   await page.evaluate(async () => {
     state.query = Object.freeze({ ...state.query, day: 'Tuesday', at: '10:30', for: 60 });
@@ -242,25 +244,43 @@ test('local engine: filters, buildings, rooms and heatmaps answer without reques
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
   await expect(page.locator('#query-context')).toContainText('Preview · Tuesday · 10:30 AM ET');
   expect(calls).toEqual([]);
+  // Local answers match what the server would say for the same query.
+  const server = await page.evaluate(async () => (await fetch('/api/rooms/all?day=Tuesday&at=10%3A30&for=60')).json());
+  expect(await page.evaluate(() => state.allRoomsCache)).toEqual(server);
 });
-
-test('local engine: the scheduled refresh revalidates with one conditional request', async ({ page, appURL }) => {
-  const seen = [];
-  page.on('response', r => { const u = new URL(r.url()); if (u.pathname === '/api/schedule-data') seen.push(r.status()); });
+test('local engine: the scheduled refresh always uses the network and keeps the copy', async ({ page, appURL }) => {
+  const calls = [];
+  page.on('request', r => { const u = new URL(r.url()); if (u.pathname.startsWith('/api/')) calls.push(u.pathname); });
   await page.goto(appURL + '?view=rooms');
-  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
-  // The page clock is frozen in tests, so observe the revalidation directly.
-  const revalidated = await page.evaluate(async () => {
-    const index = localSchedule.index;
-    localSchedule.validatedAt = 0;
-    await scheduledRefresh();
-    return { sameIndex: localSchedule.index === index, validated: localSchedule.validatedAt > 0, state: state.requestState };
-  });
-  expect(seen.length).toBe(2);
-  // The unchanged schedule (same version) is kept, not downloaded and re-parsed.
-  expect(revalidated).toEqual({ sameIndex: true, validated: true, state: 'success' });
+  await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
+  calls.length = 0;
+  await page.evaluate(() => { window.__index = localSchedule.index; return scheduledRefresh(); });
+  expect(calls).toContain('/api/rooms/all');
+  expect(calls).not.toContain('/api/schedule-data'); // same version: no new download
+  expect(await page.evaluate(() => localSchedule.index === window.__index)).toBe(true);
 });
 
+test('local engine: interactions are not answered locally once the live refresh is stale, offline or another version', async ({ page, context, appURL }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
+  expect(await page.evaluate(() => { const real = Date.now; Date.now = () => real() + 91_000; const ok = localEligible(); Date.now = real; return ok; })).toBe(false);
+  expect(await page.evaluate(() => { const v = localSchedule.version; localSchedule.version = 'other'; const ok = localEligible(); localSchedule.version = v; return ok; })).toBe(false);
+  await context.setOffline(true);
+  expect(await page.evaluate(() => localEligible())).toBe(false);
+});
+
+test('local engine: a schedule change is shown by the network refresh, then the new copy loads', async ({ page, appURL, request, server }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
+  const before = await page.evaluate(() => localSchedule.version);
+  const uploaded = await request.post('/api/upload-schedule', {multipart:{password:server.uploadPassword,file:{name:'next.csv',mimeType:'text/csv',buffer:Buffer.from(VALID_CSV)}}});
+  const after = (await uploaded.json()).schedule_version;
+  expect(after).not.toBe(before);
+  await page.evaluate(() => scheduledRefresh());
+  expect(await page.evaluate(() => state.snapshot.meta.version)).toBe(after); // shown by the network refresh
+  await expect.poll(() => page.evaluate(() => [localSchedule.version, localEligible()])).toEqual([after, true]);
+  expect(await page.evaluate(() => state.allRoomsCache.map(r => `${r.building} ${r.room}`))).toEqual(['KUPF 207']);
+});
 test('local engine: an ended window still shows Edit filters without a request', async ({ page, appURL }) => {
   await page.goto(appURL + '?view=rooms&until=14:00');
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
@@ -634,84 +654,6 @@ test('local engine: a live window is validated on the server clock on a cold loa
   expect(await page.evaluate(() => state.snapshot.meta.context.at)).toBe('13:00');
 });
 
-test('local engine: a newer schedule found mid filter-change is still shown', async ({ page, appURL, request, server }) => {
-  let release, hold = false;
-  const gate = new Promise(resolve => { release = resolve; });
-  await page.route('**/api/schedule-data', async route => { if (hold) await gate; await route.fallback(); });
-  await page.goto(appURL + '?view=rooms');
-  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
-  const before = await page.evaluate(() => state.snapshot.meta.version);
-  const uploaded = await request.post('/api/upload-schedule', {multipart:{password:server.uploadPassword,file:{name:'next.csv',mimeType:'text/csv',buffer:Buffer.from(VALID_CSV)}}});
-  const after = (await uploaded.json()).schedule_version;
-  expect(after).not.toBe(before);
-  hold = true;
-  await page.evaluate(() => { window.__revalidation = scheduledRefresh(); });
-  await expect.poll(() => page.evaluate(() => Boolean(localSchedule.pending))).toBe(true);
-  // The filter change answers at once from the still-fresh previous copy.
-  await page.evaluate(() => { state.query = Object.freeze({ ...state.query, day: 'Tuesday' }); return refresh(); });
-  expect(await page.evaluate(() => state.snapshot.meta.version)).toBe(before);
-  release();
-  await expect.poll(() => page.evaluate(() => state.snapshot.meta.version)).toBe(after);
-  expect(await page.evaluate(() => state.snapshot.query.day)).toBe('Tuesday');
-});
-
-// Fixture servers run on a frozen clock, so these tests set X-Server-Time
-// (the copy-ordering stamp) explicitly.
-async function stampedScheduleData(page, plan) {
-  let call = 0;
-  await page.route('**/api/schedule-data', async route => {
-    const step = plan[Math.min(call++, plan.length - 1)];
-    const response = await route.fetch();
-    if (step.hold) await step.hold;
-    await route.fulfill({ response, headers: { ...response.headers(), 'x-server-time': String(step.stamp), etag: step.etag,
-      ...(step.offline ? { 'x-room-finder-cache': 'offline' } : {}) } });
-  });
-}
-
-test('local engine: a late, older schedule response never replaces a newer copy', async ({ page, appURL }) => {
-  let release;
-  const hold = new Promise(resolve => { release = resolve; });
-  const base = Date.parse('2026-10-05T17:00:00Z');
-  await stampedScheduleData(page, [{ stamp: base, etag: '"first"' }, { stamp: base + 1000, etag: '"old"', hold }, { stamp: base + 2000, etag: '"new"' }]);
-  await page.goto(appURL + '?view=rooms');
-  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
-  await page.evaluate(() => { window.__late = scheduledRefresh(); });           // generated at +1s, held
-  await expect.poll(() => page.evaluate(() => Boolean(localSchedule.pending))).toBe(true);
-  await page.evaluate(() => { localSchedule.epoch += 1; return scheduledRefresh(); }); // generated at +2s, applied
-  expect(await page.evaluate(() => localSchedule.etag)).toBe('"new"');
-  release();
-  await page.evaluate(() => window.__late);
-  expect(await page.evaluate(() => [localSchedule.etag, localSchedule.serverTimeMs])).toEqual(['"new"', base + 2000]);
-});
-
-test('local engine: after an upload, a replay generated before it is never shown', async ({ page, appURL }) => {
-  const base = Date.parse('2026-10-05T17:00:00Z');
-  await stampedScheduleData(page, [{ stamp: base, etag: '"before"' }, { stamp: base, etag: '"before"', offline: true }]);
-  await page.goto(appURL + '?view=rooms');
-  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
-  // Same version, new order: only the upload's server time can tell them apart.
-  await page.evaluate(stamp => { invalidateLocalSchedule(stamp); return refresh(); }, base + 5000);
-  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'error');
-  await expect(page.locator('#data-status-text')).toContainText('newly uploaded schedule');
-});
-
-test('local engine: a redraw for a newer schedule never reopens an ended window', async ({ page, appURL }) => {
-  await page.goto(appURL + '?view=rooms');
-  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
-  const reopened = await page.evaluate(async () => {
-    let calls = 0;
-    const original = window.refresh;
-    window.refresh = (...args) => { calls += 1; return original(...args); };
-    state.requestState = 'window-ended';
-    localSchedule.etag = '"newer"';
-    redrawWithNewSchedule();
-    await new Promise(resolve => setTimeout(resolve, 50));
-    window.refresh = original;
-    return calls;
-  });
-  expect(reopened).toBe(0);
-});
-
 test('a device clock ahead of an older server (no schedule-data) does not end a live window', async ({ page, appURL }) => {
   await page.clock.setFixedTime(new Date('2026-10-05T18:35:00Z')); // device 14:35, server 13:00
   await withoutLocalEngine(page);
@@ -730,21 +672,12 @@ test('a live window that has ended on the server clock is still reported ended',
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'window-ended');
 });
 
-test('local engine: a cold live window waits for the server clock only once', async ({ page, appURL }) => {
-  const attempts = [];
-  await page.route('**/api/schedule-data', route => { attempts.push(Date.now()); return route.abort('failed'); });
-  await page.goto(appURL + '?view=rooms&until=14:00');
-  await expect(page.locator('#data-status')).not.toHaveAttribute('data-state', /loading|refreshing/);
-  expect(attempts.length).toBe(1);
-  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success'); // per-endpoint fallback
-});
-
 test('local engine: filter edits are not judged ended before the server clock is known', async ({ page, appURL }) => {
-  // Device 14:35, server 13:00; the schedule (and so the clock) is still loading.
+  // Device 14:35, server 13:00; the first live refresh (and so the clock) is still loading.
   await page.clock.setFixedTime(new Date('2026-10-05T18:35:00Z'));
   let release;
   const hold = new Promise(resolve => { release = resolve; });
-  await page.route('**/api/schedule-data', async route => { await hold; await route.fallback(); });
+  await page.route('**/api/rooms/all*', async route => { await hold; await route.fallback(); });
   await page.goto(appURL + '?view=rooms');
   const draft = await page.evaluate(() => [localSchedule.clockKnown,
     reliability.validateQuery({ day: '', at: '', for: 0, until: '14:00', building: '' }, draftNowAt())]);
@@ -756,22 +689,20 @@ test('local engine: filter edits are not judged ended before the server clock is
     reliability.validateQuery({ day: '', at: '', for: 0, until: '14:00', building: '' }, draftNowAt())])).toEqual([true, '']);
 });
 
-test('local engine: an upload is not overwritten by a revalidation that started before it', async ({page,appURL,server}) => {
-  let release, held = false;
+test('local engine: a copy requested before an upload is never installed after it', async ({page,appURL,server}) => {
+  let release, hold = true;
   const gate = new Promise(resolve => { release = resolve; });
-  // Capture the pre-upload schedule-data response, then hold it until after the upload.
+  // Capture the pre-upload copy and hold it until after the upload.
   await page.route('**/api/schedule-data', async route => {
-    if (!held) return route.fallback();
+    if (!hold) return route.fallback();
+    hold = false;
     const stale = await route.fetch();
     await gate;
     await route.fulfill({ response: stale });
   });
   await page.goto(appURL + '?view=settings');
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
-  held = true;
-  await page.evaluate(() => { window.__staleRefresh = scheduledRefresh(); });
   await expect.poll(() => page.evaluate(() => Boolean(localSchedule.pending))).toBe(true);
-  held = false;
   await page.locator('#csv-file-input').setInputFiles({name:'replace.csv',mimeType:'text/csv',buffer:Buffer.from(VALID_CSV)});
   await page.locator('#upload-password').fill(server.uploadPassword);
   const uploaded = page.waitForResponse(r => r.url().includes('/api/upload-schedule'));
@@ -779,11 +710,9 @@ test('local engine: an upload is not overwritten by a revalidation that started 
   const version = (await (await uploaded).json()).schedule_version;
   await expect(page.locator('#upload-status')).toContainText('Schedule loaded');
   release();
-  await page.evaluate(() => window.__staleRefresh);
   await expect.poll(() => page.evaluate(() => [localSchedule.version, state.snapshot.meta.version])).toEqual([version, version]);
   expect(await page.evaluate(() => state.allRoomsCache.map(r => `${r.building} ${r.room}`))).toEqual(['KUPF 207']);
 });
-
 for (const format of ['csv','xlsx']) test(`F1 real ${format} upload then export downloads exact bytes and server filename`, async ({page,appURL,server}, testInfo) => {
   const bytes = format === 'csv' ? Buffer.from(VALID_CSV) : require('node:child_process').execFileSync(process.env.ROOM_FINDER_TEST_PYTHON, ['-c',
     'import csv,io,sys; from openpyxl import Workbook; w=Workbook(); s=w.active; [s.append(r) for r in csv.reader(io.StringIO(sys.argv[1]))]; b=io.BytesIO(); w.save(b); sys.stdout.buffer.write(b.getvalue())',VALID_CSV]);
