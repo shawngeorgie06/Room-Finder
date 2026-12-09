@@ -9,7 +9,7 @@ import json
 import random
 import shutil
 import subprocess
-from datetime import time
+from datetime import date, time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -180,8 +180,8 @@ def test_schedule_data_embeds_the_schedule_info_payload(tmp_path):
     app = create_app([entry('09:00', '10:00'), entry('11:00', '12:00', room='315', days=(3,))],
                      visit_db_path=str(tmp_path / 'visits.sqlite3'))
     client = app.test_client()
-    for weekday in (0, 3, 6):
-        with patch('app.get_current_time', return_value=(weekday, time(12, 0))):
+    for day in (date(2026, 10, 5), date(2026, 10, 8), date(2026, 10, 11)):   # Monday, Thursday, Sunday
+        with patch('app.eastern_day', return_value=(day.weekday(), day)):
             data = client.get('/api/schedule-data').get_json()
             info = client.get('/api/schedule-info').get_json()
         assert data['info'] == info
@@ -190,7 +190,24 @@ def test_schedule_data_embeds_the_schedule_info_payload(tmp_path):
 def test_unchanged_schedule_data_is_served_from_the_body_cache(tmp_path):
     app = create_app([entry('09:00', '10:00')], visit_db_path=str(tmp_path / 'visits.sqlite3'))
     client = app.test_client()
-    first = client.get('/api/schedule-data')
-    with patch('app.json.dumps', side_effect=AssertionError('schedule-data body rebuilt')):
-        again = client.get('/api/schedule-data', headers={'If-None-Match': first.headers['ETag']})
+    monday = date(2026, 10, 5)
+    with patch('app.eastern_day', return_value=(monday.weekday(), monday)):  # no midnight between requests
+        first = client.get('/api/schedule-data')
+        with patch('app.json.dumps', side_effect=AssertionError('schedule-data body rebuilt')):
+            again = client.get('/api/schedule-data', headers={'If-None-Match': first.headers['ETag']})
     assert again.status_code == 304
+
+
+def test_schedule_data_weekday_and_date_come_from_one_clock_read(tmp_path):
+    """Straddling midnight must not pair Sunday's weekday with Monday's date."""
+    from datetime import datetime as real_datetime
+    from app import EASTERN
+    reads = iter([real_datetime(2026, 10, 11, 23, 59, 59, 999999, tzinfo=EASTERN),   # Sunday
+                  real_datetime(2026, 10, 12, 0, 0, 0, tzinfo=EASTERN)])             # Monday
+    class Clock(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return next(reads)
+    with patch('app.datetime', Clock):
+        weekday, today = __import__('app').eastern_day()
+    assert (weekday, today) == (6, date(2026, 10, 11))

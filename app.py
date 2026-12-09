@@ -341,6 +341,12 @@ def _make_snapshot(entries, record=None):
         record.source_exported_at if record else None, _record_key(record) if record else None,
     )
 
+def eastern_day():
+    """(weekday, date) from ONE Eastern clock read, so they never straddle midnight."""
+    now = datetime.now(EASTERN)
+    return now.weekday(), now.date()
+
+
 def get_current_time():
     """Returns (weekday_int, time_object) in Eastern time."""
     now = datetime.now(EASTERN)
@@ -908,8 +914,7 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
         It also embeds the /api/schedule-info payload, so the copy and its
         info are one atomic response (and one service-worker cache entry).
         """
-        weekday, _ = get_current_time()
-        today = datetime.now(EASTERN).date()
+        weekday, today = eastern_day()
         # Keyed by the snapshot object, not its version: the version hash ignores
         # row order, which room detail preserves for classes with equal starts.
         # The day is part of the key because the embedded info depends on it.
@@ -1059,8 +1064,8 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
 
     @app.route("/api/schedule-info")
     def schedule_info():
-        weekday, _ = get_current_time()
-        return jsonify(_schedule_info_payload(g.schedule_snapshot, weekday, datetime.now(EASTERN).date()))
+        weekday, today = eastern_day()
+        return jsonify(_schedule_info_payload(g.schedule_snapshot, weekday, today))
 
     @app.route("/api/upload-schedule", methods=["POST", "OPTIONS"])
     @_protected_required('UPLOAD_PASSWORD', allow_form=True)
