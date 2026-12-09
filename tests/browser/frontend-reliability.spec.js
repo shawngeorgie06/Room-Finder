@@ -222,33 +222,58 @@ test('the time marker says Last known for an offline replay', async ({ page, app
   await expect(page.locator('#rds-list [data-now-marker]')).toContainText('Last known · 1:00 PM');
 });
 
-test('local engine: filters, buildings, rooms and heatmaps answer without requests', async ({ page, appURL }) => {
-  const calls = [];
-  page.on('request', r => { const u = new URL(r.url()); if (u.pathname.startsWith('/api/')) calls.push(u.pathname); });
+test('local engine: interactions answer instantly, then the server confirms them', async ({ page, appURL }) => {
   await page.goto(appURL + '?view=rooms');
-  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
-  // The live load is the usual per-endpoint refresh; the copy follows once.
   await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
-  expect(calls.filter(p => p === '/api/schedule-data')).toHaveLength(1);
-  calls.length = 0;
-  await page.evaluate(async () => {
+  // Hold every server answer: the local answer must already be on screen.
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const calls = [];
+  await page.route('**/api/**', async route => { calls.push(new URL(route.request().url())); await gate; await route.fallback(); });
+  await page.evaluate(() => {
     state.query = Object.freeze({ ...state.query, day: 'Tuesday', at: '10:30', for: 60 });
-    await refresh();
+    refresh();
+  });
+  await expect(page.locator('#query-context')).toContainText('Preview · Tuesday · 10:30 AM ET');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  const shown = await page.evaluate(() => [state.snapshot.provisional, state.allRoomsCache]);
+  expect(shown[0]).toBe(true);
+  // The confirmation asks the server for exactly this view (and so seeds the
+  // service worker cache like master would).
+  await expect.poll(() => calls.some(u => u.pathname === '/api/rooms/all' && u.searchParams.get('day') === 'Tuesday')).toBe(true);
+  release();
+  await expect.poll(() => page.evaluate(() => state.snapshot.provisional)).toBe(false);
+  // The server agreed, so the very same rows stay on screen.
+  expect(await page.evaluate(() => state.allRoomsCache)).toEqual(shown[1]);
+  const server = await page.evaluate(async () => (await fetch('/api/rooms/all?day=Tuesday&at=10%3A30&for=60')).json());
+  expect(shown[1]).toEqual(server);
+});
+
+test('local engine: building panels, heatmaps and room taps answer before any request returns', async ({ page, appURL }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
+  await page.route('**/api/**', () => new Promise(() => {})); // the server never answers
+  await page.evaluate(() => {
     openBuildingPanel(state.buildingsData[0]);
-    await state.pendingRefresh?.promise;
     const room = state.allRoomsCache[0];
-    await openRoomDetail(room.building, room.room);
+    openRoomDetail(room.building, room.room);
   });
   await expect(page.locator('#panel-heatmap .heatmap-cell').first()).toBeAttached();
   await expect(page.locator('#rds-status')).not.toContainText(/loading/i);
-  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
-  await expect(page.locator('#query-context')).toContainText('Preview · Tuesday · 10:30 AM ET');
-  expect(calls).toEqual([]);
-  // Local answers match what the server would say for the same query.
-  const server = await page.evaluate(async () => (await fetch('/api/rooms/all?day=Tuesday&at=10%3A30&for=60')).json());
-  expect(await page.evaluate(() => state.allRoomsCache)).toEqual(server);
 });
-test('local engine: the scheduled refresh always uses the network and keeps the copy', async ({ page, appURL }) => {
+
+test('local engine: when the server disagrees (an upload elsewhere), its answer replaces the local one', async ({ page, appURL, request, server }) => {
+  await page.goto(appURL + '?view=rooms');
+  await expect.poll(() => page.evaluate(() => localEligible())).toBe(true);
+  const uploaded = await request.post('/api/upload-schedule', {multipart:{password:server.uploadPassword,file:{name:'next.csv',mimeType:'text/csv',buffer:Buffer.from(VALID_CSV)}}});
+  const after = (await uploaded.json()).schedule_version;
+  // The tab has not refreshed yet, so its next interaction answers locally (stale)…
+  await page.evaluate(() => { state.query = Object.freeze({ ...state.query, day: 'Monday', at: '13:30' }); return refresh(); });
+  // …and the background confirmation corrects it within one round trip.
+  await expect.poll(() => page.evaluate(() => [state.snapshot.provisional, state.snapshot.meta.version])).toEqual([false, after]);
+  expect(await page.evaluate(() => state.allRoomsCache.map(r => `${r.building} ${r.room}`))).toEqual(['KUPF 207']);
+  await expect.poll(() => page.evaluate(() => localSchedule.version)).toBe(after);
+});test('local engine: the scheduled refresh always uses the network and keeps the copy', async ({ page, appURL }) => {
   const calls = [];
   page.on('request', r => { const u = new URL(r.url()); if (u.pathname.startsWith('/api/')) calls.push(u.pathname); });
   await page.goto(appURL + '?view=rooms');

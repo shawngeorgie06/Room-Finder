@@ -337,3 +337,16 @@ test('an offline reload describes the moment the copy was generated, on the serv
   expect(await page.evaluate(() => state.allRoomsCache.map(r => [r.room, r.empty]))).toEqual(live);
 });
 
+
+test('a filter change answered locally is still available after an offline reload', async ({ page, context, appURL }) => {
+  await openPublicHome(page, appURL);
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller) && localEligible())).toBe(true);
+  await page.evaluate(() => { state.query = Object.freeze({ ...state.query, day: 'Tuesday', at: '10:00' }); syncURL(); return refresh(); });
+  await expect.poll(() => page.evaluate(() => state.snapshot.provisional)).toBe(false); // confirmed via the worker
+  const shown = await page.evaluate(() => state.allRoomsCache.map(r => [r.room, r.empty]));
+  await context.setOffline(true);
+  await page.goto(appURL + '?view=rooms&day=Tuesday&at=10:00');
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'offline');
+  expect(await page.evaluate(() => state.allRoomsCache.map(r => [r.room, r.empty]))).toEqual(shown);
+});

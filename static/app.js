@@ -1992,9 +1992,16 @@ async function loadRoomDetail(key, building, room) {
       meta.context?.preview === (pinned || ctx.preview) && Array.isArray(packet.data?.classes);
     if (!coherent) return refresh();
     // Later snapshot renders keep showing this room without another request.
-    state.snapshot = { ...shown, detailKey: key, detail: packet.data };
+    const local = Boolean(packet.local && shown.raw);
+    state.snapshot = { ...shown, detailKey: key, detail: packet.data, ...(local ? {
+      provisional: true,
+      viewKey: JSON.stringify([reliability.queryParams(shown.query, true).toString(), key, shown.buildingKey]),
+      signature: snapshotSignature([shown.meta.context, shown.raw.buildings, shown.raw.available, shown.raw.roster, packet.data, shown.raw.heatmap]),
+    } : {}) };
     state.detailData = packet.data;
     renderRoomDetail(packet.data);
+    // A local detail answer is confirmed by the server like any interaction.
+    if (local) confirmLocalAnswer();
   } catch (error) {
     if (error.kind === 'cancelled' || controller.signal.aborted || state.detailRoom !== key) return;
     return refresh();
@@ -2564,9 +2571,12 @@ function renderSnapshot() {
 // ── Local availability engine ────────────────────────────────────────────────
 // Deliberately narrow scope. The scheduled minute refresh, uploads, retries
 // and everything offline use the per-endpoint requests and their service-worker
-// replays, unchanged. static/engine.js only answers *interactions* — filter
-// changes, building panels, heatmaps and room taps — so they need no network,
-// and only while all of these hold (localEligible):
+// replays, unchanged. static/engine.js only gives *interactions* — filter
+// changes, building panels, heatmaps and room taps — an instant first answer,
+// which the same per-endpoint requests then confirm in the background (so data
+// always converges on the server's answer within one round trip, and the
+// worker caches exactly what it would have). Local answers are used only while
+// all of these hold (localEligible):
 //   • the last live (network, non-offline, verified) refresh is < 90 s old,
 //   • the engine's copy is that refresh's exact schedule version,
 //   • the server clock is known (from that refresh's X-Server-Time),
@@ -2602,7 +2612,7 @@ function syncLocalSchedule(version) {
   const timer = setTimeout(() => controller.abort(), 20_000);
   const promise = (async () => {
     const response = await fetch('/api/schedule-data', { cache: 'no-cache', signal: controller.signal });
-    if (response.status === 404) { localSchedule.retryAfter = Date.now() + 10 * 60_000; return; }
+    if (response.status === 404) { if (epoch === localSchedule.epoch) localSchedule.retryAfter = Date.now() + 10 * 60_000; return; }
     // Only the exact version on screen, fetched after any upload we made.
     if (!response.ok || response.headers.get('X-Schedule-Version') !== version || epoch !== localSchedule.epoch) return;
     const data = await response.json();
@@ -2638,14 +2648,25 @@ function localPacket(path, params, clock) {
   try {
     const { data, context } = RoomFinderEngine.answer(localSchedule.index, path, new URLSearchParams(params), clock);
     // "Updated" stays the last live refresh: that is when this schedule was confirmed.
-    return { data, context, filename: '', fetchedAt: state.snapshot.meta.fetchedAt, cache: 'network', version: localSchedule.version };
+    return { data, context, filename: '', fetchedAt: state.snapshot.meta.fetchedAt, cache: 'network', version: localSchedule.version, local: true };
   } catch (error) {
     if (error.status) throw reliability.httpFailure(path, error.status, error.problem);
     throw error;
   }
 }
 
-async function refresh({coherenceRetry = false, revalidate = false} = {}) {
+// Stable comparison of what a snapshot shows (data and effective context).
+function snapshotSignature(parts) {
+  return JSON.stringify(parts);
+}
+
+/** Ask the server for the same view in the background; redraw only if it differs. */
+function confirmLocalAnswer() {
+  if (['invalid', 'window-ended'].includes(state.requestState)) return;
+  refresh({ revalidate: true, confirm: true });
+}
+
+async function refresh({coherenceRetry = false, revalidate = false, confirm = false} = {}) {
   const query = Object.freeze({ ...state.query });
   const key = reliability.queryParams(query).toString();
   const ticket = refreshGeneration.begin(key);
@@ -2666,17 +2687,22 @@ async function refresh({coherenceRetry = false, revalidate = false} = {}) {
   // Interactions answer locally when eligible; scheduled refreshes, retries and
   // uploads (revalidate) always go to the network.
   const local = !revalidate && !coherenceRetry && localEligible();
-  state.requestState = state.snapshot ? 'refreshing' : 'loading';
-  state.requestError = '';
-  setText('query-error', '');
-  if (!state.snapshot) renderRoomsGridSkeleton();
-  if (buildingKey && (state.snapshot?.buildingKey !== buildingKey || !state.snapshot.heatmap)) setText('panel-heatmap', 'Loading weekly schedule…');
-  renderDataStatus();
+  // A local answer is instant, and its background confirmation leaves the
+  // screen alone until its result is known: neither shows a loading state
+  // (which would also make the next quick interaction look ineligible).
+  if (!confirm && !local) {
+    state.requestState = state.snapshot ? 'refreshing' : 'loading';
+    state.requestError = '';
+    setText('query-error', '');
+    if (!state.snapshot) renderRoomsGridSkeleton();
+    if (buildingKey && (state.snapshot?.buildingKey !== buildingKey || !state.snapshot.heatmap)) setText('panel-heatmap', 'Loading weekly schedule…');
+    renderDataStatus();
+  }
   const load = async () => {
     try {
       const params = reliability.queryParams(query), filtered = reliability.queryParams(query, true);
       const previous = state.snapshot;
-      const clock = local && localClock(), started = Date.now();
+      const clock = local && localClock();
       const get = (path, qs = params) => local
         ? Promise.resolve().then(() => (path === '/api/schedule-info'
           ? { data: previous.info, context: null, filename: '', fetchedAt: previous.infoFetchedAt, cache: 'network', version: previous.meta.version }
@@ -2704,15 +2730,34 @@ async function refresh({coherenceRetry = false, revalidate = false} = {}) {
       }
       refreshGeneration.commit(ticket, () => {
         const live = !local && !meta.offline && meta.verified;
-        if (live && roster.serverTimeMs) {
-          // The server's clock, from its stamp at the middle of the request.
-          localSchedule.clockOffsetMs = roster.serverTimeMs - (started + Date.now()) / 2;
+        if (live && roster.serverTimeMs && roster.requestedAt && roster.respondedAt) {
+          // The server's clock: its stamp sits between this one request's send
+          // and response (not the whole refresh, which a slow sibling stretches).
+          localSchedule.clockOffsetMs = roster.serverTimeMs - (roster.requestedAt + roster.respondedAt) / 2;
           localSchedule.clockKnown = true;
         }
         // liveAt: when a network refresh last confirmed this version (local
         // answers inherit it; they never extend their own eligibility).
         const liveAt = live ? Date.now() : local ? previous.liveAt : null;
-        const snapshot = {query, meta, liveAt, acceptedAt:Date.now(), info:info.data, infoFetchedAt:info.fetchedAt, detailKey, detail:detail?.data || null, buildingKey, heatmap:heatmap && (!meta.version || heatmap.version === meta.version) ? heatmap.data : null};
+        const raw = { buildings: buildings.data, available: available.data, roster: roster.data, heatmap: heatmap?.data || null };
+        const viewKey = JSON.stringify([reliability.queryParams(query, true).toString(), detailKey, buildingKey]);
+        const signature = snapshotSignature([meta.context, raw.buildings, raw.available, raw.roster, detail?.data || null, raw.heatmap]);
+        if (confirm && previous?.provisional && previous.viewKey === viewKey && previous.signature === signature) {
+          // The server agrees with the instant local answer: keep the screen,
+          // just record the live confirmation.
+          state.snapshot = { ...previous, meta, liveAt, provisional: false, acceptedAt: Date.now(), info: info.data, infoFetchedAt: info.fetchedAt };
+          state.requestState = meta.offline ? 'offline' : !meta.verified ? 'unverified' : roster.data.length ? 'success' : 'empty';
+          renderDataStatus();
+          if (live) syncLocalSchedule(meta.version);
+          return;
+        }
+        if (confirm && previous?.provisional && live && meta.version === previous.meta.version &&
+            JSON.stringify(meta.context) === JSON.stringify(previous.meta.context)) {
+          // Same version, same moment, different answer: the copy is not what
+          // the server serves (e.g. a same-version re-export). Replace it.
+          invalidateLocalSchedule();
+        }
+        const snapshot = {query, meta, liveAt, provisional: local, signature, viewKey, raw, acceptedAt:Date.now(), info:info.data, infoFetchedAt:info.fetchedAt, detailKey, detail:detail?.data || null, buildingKey, heatmap:heatmap && (!meta.version || heatmap.version === meta.version) ? heatmap.data : null};
         // Publish caches only after the entire generation and context have passed.
         state.snapshot = snapshot;
         state.buildingsData = buildings.data;
@@ -2725,6 +2770,10 @@ async function refresh({coherenceRetry = false, revalidate = false} = {}) {
         renderSnapshot();
         if (live) syncLocalSchedule(meta.version);
       });
+      // Confirm an instant local answer with the server (in the background).
+      if (local && refreshGeneration.current(ticket)) setTimeout(() => {
+        if (state.snapshot?.provisional && state.snapshot.query === query) confirmLocalAnswer();
+      }, 0);
     } catch (error) {
       if (!refreshGeneration.current(ticket)) return;
       if (error.kind === 'inconsistent' && !coherenceRetry) return refresh({coherenceRetry:true});

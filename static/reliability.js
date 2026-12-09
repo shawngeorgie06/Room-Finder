@@ -86,7 +86,9 @@
     });
     try {
       return await Promise.race([stop, (async () => {
+        const requestedAt = Date.now();
         const response = await fetchImpl(url, { ...init, signal: controller.signal });
+        const respondedAt = Date.now(); // headers received: brackets the server's stamp
         if (!response.ok) {
           let problem = {};
           try { problem = await response.json(); } catch (_) { /* bounded by the same timeout */ }
@@ -108,7 +110,7 @@
         filename = filename.replace(/\\/g,'/').split('/').pop().replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,255);
         const serverTime = Number(get('X-Server-Time'));
         return { data, filename, fetchedAt, cache, version: get('X-Schedule-Version'),
-          serverTimeMs: Number.isFinite(serverTime) && serverTime > 0 ? serverTime : null,
+          serverTimeMs: Number.isFinite(serverTime) && serverTime > 0 ? serverTime : null, requestedAt, respondedAt,
           context: day && at && timezone && preview !== null ? { day, at, timezone, preview: preview === '1' } : null };
       })()]);
     } catch (error) {
