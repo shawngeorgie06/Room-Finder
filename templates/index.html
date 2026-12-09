@@ -196,7 +196,7 @@
 <div class="scanline" aria-hidden="true"></div>
 
 <!-- TOP NAVIGATION -->
-<header class="fixed top-0 w-full z-50 flex items-center gap-3 px-3 sm:px-6 h-16 bg-[#0e0e0e]/90 backdrop-blur-md text-[#00E676] font-headline tracking-tighter uppercase border-b border-primary/20 shadow-[0_0_30px_rgba(0,0,0,0.5)]">
+<header class="fixed top-0 w-full z-50 flex items-center gap-3 px-3 sm:px-6 h-16 bg-[#0e0e0e]/[0.97] text-[#00E676] font-headline tracking-tighter uppercase border-b border-primary/20 shadow-[0_0_30px_rgba(0,0,0,0.5)]">
   <div class="flex items-center gap-2 shrink-0">
     <span class="w-2 h-2 bg-primary shadow-[0_0_8px_#3fff8b]"></span>
     <span class="text-lg sm:text-xl font-bold tracking-widest text-[#00E676]">
@@ -614,7 +614,7 @@
 </main>
 
 <!-- FOOTER -->
-<footer class="fixed bottom-0 md:left-64 left-0 right-0 h-10 bg-[#0e0e0e] border-t border-primary/20 hidden md:flex items-center justify-between px-8 z-40 backdrop-blur-xl">
+<footer class="fixed bottom-0 md:left-64 left-0 right-0 h-10 bg-[#0e0e0e] border-t border-primary/20 hidden md:flex items-center justify-between px-8 z-40">
   <div class="flex items-center gap-8 text-label font-label text-on-surface-variant tracking-[0.2em] uppercase">
     <div class="flex items-center gap-2"><span class="w-1.5 h-1.5 rounded-full bg-primary shadow-[0_0_5px_#3fff8b]"></span><span>Schedule Loaded</span></div>
     <div class="flex items-center gap-2"><span class="w-1.5 h-1.5 rounded-full bg-primary"></span><span id="footer-semester">–</span></div>
@@ -693,7 +693,7 @@
 <!-- ═══ FILTER SHEET ═══ -->
 <div id="filter-sheet" role="dialog" aria-modal="true" aria-labelledby="filter-sheet-title" aria-hidden="true"
      class="hidden fixed inset-0 z-[9999] flex items-end sm:items-center justify-center">
-  <div class="absolute inset-0 bg-black/70 backdrop-blur-sm" onclick="closeFilterSheet()"></div>
+  <div class="absolute inset-0 bg-black/75" onclick="closeFilterSheet()"></div>
   <div class="relative w-full sm:max-w-lg bg-[#080808] border border-primary/20 rounded-t-2xl sm:rounded-sm flex flex-col" style="max-height:92vh">
     <div class="flex items-center justify-between px-5 py-3 border-b border-primary/10 flex-shrink-0">
       <h2 id="filter-sheet-title" class="text-xl font-headline font-black text-white">Availability filters</h2>
@@ -764,10 +764,10 @@
 </div>
 
 <!-- ═══ ROOM DETAIL SHEET (slides up from bottom) ═══ -->
-<div id="room-detail-backdrop" class="fixed inset-0 bg-black/60 backdrop-blur-sm z-[9998] hidden" onclick="closeRoomDetail()"></div>
+<div id="room-detail-backdrop" class="fixed inset-0 bg-black/70 z-[9998] hidden" onclick="closeRoomDetail()"></div>
 <div id="room-detail-sheet" role="dialog" aria-modal="true" aria-hidden="true" inert
      class="fixed inset-x-0 bottom-0 mx-auto w-full max-w-2xl bg-[#080808] border-t md:border border-primary/20 md:rounded-t-xl flex flex-col z-[9999]"
-     style="height:78vh;transform:translateY(100%);transition:transform 0.35s cubic-bezier(0.4,0,0.2,1)">
+     style="height:88vh;height:88dvh;transform:translateY(100%);transition:transform 0.25s cubic-bezier(0.2,0,0,1);will-change:transform;contain:layout paint">
   <!-- Drag handle -->
   <div class="flex justify-center pt-3 pb-1 flex-shrink-0 cursor-pointer" onclick="closeRoomDetail()">
     <div class="w-10 h-1 bg-outline-variant/40 rounded-full"></div>
@@ -807,31 +807,34 @@
     <div id="rds-day" class="text-label font-label text-on-surface-variant uppercase tracking-widest"></div>
     <div id="rds-summary" class="text-label font-label text-primary"></div>
   </div>
-  <!-- Scrollable content -->
-  <div class="flex-1 overflow-y-auto px-5 py-4" style="scrollbar-width:thin;scrollbar-color:rgba(63,255,139,0.15) transparent">
+  <!-- Pinned summary: stays visible while the class list scrolls. Kept
+       compact so the list still has room on small phones. -->
+  <div class="flex-shrink-0 px-5 pt-2.5">
     <!-- Next free window banner -->
-    <div id="room-free-window" class="hidden mb-4 px-4 py-3 bg-primary/10 border border-primary/30 rounded-sm flex items-center gap-3">
-      <span class="material-symbols-outlined text-primary text-xl">schedule</span>
-      <div>
-        <div class="text-label font-label text-on-surface-variant uppercase tracking-widest mb-0.5">Next Free Window</div>
+    <div id="room-free-window" class="hidden mb-2.5 px-3 py-2 bg-primary/10 border border-primary/30 rounded-sm flex items-center gap-2.5">
+      <span class="material-symbols-outlined text-primary text-lg" aria-hidden="true">schedule</span>
+      <div class="min-w-0">
+        <div class="text-label font-label text-on-surface-variant uppercase tracking-widest">Next Free Window</div>
         <div id="room-free-window-text" class="text-sm font-headline font-bold text-primary"></div>
       </div>
     </div>
-    <h3 class="text-xs font-label text-on-surface-variant uppercase tracking-widest mb-2">Today’s schedule</h3>
+    <h3 class="text-xs font-label text-on-surface-variant uppercase tracking-widest mb-1.5">Today’s schedule</h3>
     <!-- Timeline bar -->
-    <div class="relative h-7 bg-surface-container rounded-sm mb-1 overflow-hidden" id="rds-timeline"></div>
+    <div class="relative h-5 bg-surface-container rounded-sm mb-1 overflow-hidden" id="rds-timeline"></div>
     <!-- Time axis labels -->
-    <div class="flex justify-between text-xs font-label text-on-surface-variant mb-5 px-0.5">
+    <div class="flex justify-between text-xs font-label text-on-surface-variant mb-1 px-0.5">
       <span>7AM</span><span>10AM</span><span>1PM</span><span>4PM</span><span>7PM</span><span>10PM</span>
     </div>
-    <!-- Schedule list -->
+  </div>
+  <!-- Scrollable class list; opens scrolled to the selected time -->
+  <div id="rds-scroll" class="relative flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 pt-2 pb-4" style="scrollbar-width:thin;scrollbar-color:rgba(63,255,139,0.15) transparent">
     <div id="rds-list" class="space-y-2"></div>
   </div>
 </div>
 
 <!-- ═══ FIND ME A ROOM MODAL ═══ -->
 <div id="find-room-modal" role="dialog" aria-modal="true" aria-label="Find Me a Room" aria-hidden="true" class="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center hidden">
-  <div class="absolute inset-0 bg-black/70 backdrop-blur-sm" onclick="closeFindRoom()"></div>
+  <div class="absolute inset-0 bg-black/75" onclick="closeFindRoom()"></div>
   <div class="relative w-full sm:max-w-lg bg-[#080808] border border-primary/20 rounded-t-2xl sm:rounded-sm flex flex-col" style="max-height:88vh">
     <!-- Handle (mobile) -->
     <div class="flex justify-center pt-3 pb-1 sm:hidden flex-shrink-0">
@@ -907,7 +910,7 @@
 </div>
 
 <!-- MOBILE BOTTOM NAV -->
-<nav class="fixed bottom-0 left-0 right-0 bg-[#0a0a0a]/95 backdrop-blur-md border-t border-primary/10 flex md:hidden z-50"
+<nav class="fixed bottom-0 left-0 right-0 bg-[#0a0a0a]/[0.98] border-t border-primary/10 flex md:hidden z-50"
      aria-label="Primary"
      style="padding-bottom:env(safe-area-inset-bottom);height:calc(3.5rem + env(safe-area-inset-bottom))">
   <button id="mob-nav-buildings" type="button" onclick="switchView('dashboard')" aria-label="Buildings"
@@ -929,7 +932,7 @@
 
 <!-- Mobile search overlay — opened from the always-visible header field or the Search tab -->
 <div id="mobile-search-overlay" role="dialog" aria-modal="true" aria-label="Search rooms and buildings"
-     class="hidden fixed inset-0 z-[200] bg-[#080808]/95 backdrop-blur-md flex flex-col items-center pt-20 px-6 sm:hidden">
+     class="hidden fixed inset-0 z-[200] bg-[#080808]/[0.98] flex flex-col items-center pt-20 px-6 sm:hidden">
   <div class="w-full max-w-sm relative flex-shrink-0">
     <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant pointer-events-none" style="font-size:20px">search</span>
     <input
