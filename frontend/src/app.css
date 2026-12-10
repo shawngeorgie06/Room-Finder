@@ -174,7 +174,8 @@ button.row:hover, a.row:hover { background: var(--surface-2); }
 }
 
 /* Leaflet, themed lightly; tiles stay OSM standard. */
-.leaflet-container { font: 13px var(--font); background: var(--surface-2); }
+/* Doubled class: leaflet.css loads later and would otherwise win. */
+.leaflet-container.leaflet-container { font: 13px var(--font); background: var(--surface-2); }
 @media (prefers-color-scheme: dark) {
   .leaflet-tile-pane { filter: brightness(0.72) contrast(1.15) saturate(0.6) invert(0.9) hue-rotate(180deg); }
   .leaflet-control-attribution { background: rgb(28 28 27 / 0.85) !important; color: var(--text-2); }
