@@ -2,7 +2,7 @@
   import { tick } from 'svelte';
   import { app, closeRoom, togglePin, isPinned, buildingName, copyText, contextParts } from '../lib/app.svelte.js';
   import { roomStatus } from '../lib/status.js';
-  import { clockFull, clock, duration } from '../lib/time.js';
+  import { clockFull, clock } from '../lib/time.js';
   import { roomParams } from '../lib/urlstate.js';
   import { announce } from '../lib/announce.js';
   import Sheet from './Sheet.svelte';
@@ -36,7 +36,8 @@
       return "We can't tell when it's free next.";
     }
     if (data.minutes_until_next === null) return 'No more classes today';
-    if (Number.isFinite(data.minutes_until_next)) return `Next class at ${clockFull(data.now_min + data.minutes_until_next)}, in ${duration(data.minutes_until_next)}`;
+    const upcoming = data.next_class;
+    if (upcoming) return `Then ${upcoming.course || 'a class'} until ${clockFull(upcoming.end_min)}`;
     return '';
   });
 
@@ -84,7 +85,7 @@
   <div class="answer" id="room-status">
     {#if status}
       <p class="status-line"><span class="status {status.kind}">{status.text}</span>{#if status.detail && status.kind !== 'busy'}<span class="faint">{' · '}{status.detail} left</span>{/if}</p>
-      <p class="next muted">{next}{data.capacity ? ` · ${data.capacity} seats in the schedule` : ''}</p>
+      <p class="next muted">{[next, data.capacity ? `${data.capacity} seats` : ''].filter(Boolean).join(' · ')}</p>
     {:else if missing}
       <p class="status-line"><span class="status unknown">Not in this schedule</span></p>
       <p class="next muted">This room isn't in the current schedule. If you saved it, it stays saved.</p>

@@ -125,8 +125,8 @@
   .finder .title { display: block; font-weight: 600; color: var(--text); }
   .finder .sub { display: block; font-size: 13px; color: var(--text-2); }
   .finder .main { flex: 1; }
-  .head { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
-  .head .group-title { margin: 12px 4px 0; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 20px 0 8px; }
+  .head .group-title { margin: 0 4px; }
   .controls { display: flex; align-items: center; gap: 12px; }
   .check.small { font-size: 14px; min-height: 40px; }
   .check.small input { width: 18px; height: 18px; }

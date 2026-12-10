@@ -33,7 +33,7 @@
   </header>
   <SurfaceStatus />
   <p class="stats">
-    {#if summary}<span class="status free"><span class="num">{summary.empty_rooms}</span>&nbsp;free</span><span class="status busy"><span class="num">{summary.occupied_rooms}</span>&nbsp;in use</span><span class="muted"><span class="num">{summary.total_rooms}</span> rooms</span>
+    {#if summary}<span class="status free">{summary.empty_rooms} free</span><span class="status busy">{summary.occupied_rooms} in use</span><span class="muted">{summary.total_rooms} {summary.total_rooms === 1 ? 'room' : 'rooms'}</span>
     {:else}<span class="muted">Room counts unavailable</span>{/if}
   </p>
 

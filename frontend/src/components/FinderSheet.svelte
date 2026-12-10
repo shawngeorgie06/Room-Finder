@@ -79,12 +79,13 @@
       {#each codes as code (code)}<button type="button" class="chip" aria-pressed={app.query.building === code} onclick={() => setBuildingFilter(code)}>{code}</button>{/each}
     </div>
     <form class="gap" onsubmit={event => { event.preventDefault(); findGap(); }}>
-      <span class="label">Free between</span>
-      <input class="input" type="time" aria-label="Free from (Eastern)" bind:value={from} />
-      <span class="label">and</span>
-      <input class="input" type="time" aria-label="Free until (Eastern)" bind:value={until} />
-      <button type="submit" class="btn small">Find</button>
-      {#if app.query.until}<button type="button" class="btn small quiet" onclick={clearGap}>Clear</button>{/if}
+      <p class="label gap-title">Free for a gap between classes</p>
+      <label class="field"><span>From</span><input class="input" type="time" aria-label="Free from (Eastern)" bind:value={from} /></label>
+      <label class="field"><span>Until</span><input class="input" type="time" aria-label="Free until (Eastern)" bind:value={until} /></label>
+      <div class="gap-actions">
+        <button type="submit" class="btn">Find</button>
+        {#if app.query.until}<button type="button" class="btn quiet" onclick={clearGap}>Clear</button>{/if}
+      </div>
     </form>
     <p class="error-text" role="alert" id="gap-error">{gapError}</p>
   </div>
@@ -113,8 +114,11 @@
   .head h2 { font-size: 18px; font-weight: 600; }
   .controls { display: grid; gap: 10px; padding: 4px 16px 4px; }
   .note { font-size: 13px; margin: 0; }
-  .gap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .gap .input { width: auto; flex: 1 1 110px; min-height: 40px; }
+  .gap { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px 10px; align-items: end; margin-top: 4px; }
+  .gap-title { grid-column: 1 / -1; margin: 0; }
+  .gap .field > span { font-size: 13px; }
+  .gap-actions { display: flex; gap: 4px; }
+  @media (max-width: 420px) { .gap { grid-template-columns: 1fr 1fr; } .gap-actions { grid-column: 1 / -1; } .gap-actions .btn { flex: 1; } }
   .results { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 16px 8px; }
   .match { font-size: 13px; margin: 0 2px 8px; }
   .empty { text-align: center; padding: 24px 0; }
