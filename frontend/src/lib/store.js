@@ -226,7 +226,9 @@ export function createStore({ request, engine, now = () => Date.now(), online = 
     const [detail, heatmap] = await Promise.all([
       needDetail ? get('/api/room/schedule', detailParams(pinned, target.room))
         .catch(error => { if (error.status === 404) return { missing: true }; throw error; }) : null,
-      needHeat ? get('/api/heatmap', new URLSearchParams({ building: target.building })) : null,
+      // The heatmap is optional: failing to get it marks only it unavailable.
+      needHeat ? get('/api/heatmap', new URLSearchParams({ building: target.building }))
+        .catch(error => { if (error.kind === 'cancelled') throw error; return { failed: true }; }) : null,
     ]);
     const mismatch = () => {
       // The server's schedule is not the one on screen: neither the local
@@ -243,13 +245,13 @@ export function createStore({ request, engine, now = () => Date.now(), online = 
       if (!meta.verified || meta.version !== c.version || meta.context.day !== c.context.day
           || meta.context.at !== c.context.at || !Array.isArray(detail.data?.classes)) return mismatch();
     }
-    if (heatmap && (heatmap.cache === 'offline' || heatmap.version !== c.version)) return mismatch();
+    if (heatmap && !heatmap.failed && (heatmap.cache === 'offline' || heatmap.version !== c.version)) return mismatch();
     const offset = noteClock([detail, heatmap]);
     gen.commit(ticket, () => {
       const server = {
         ...c,
         detail: needDetail ? { ...target.room, data: detail.data } : c.detail,
-        heatmap: needHeat ? { building: target.building, version: c.version, data: heatmap.data } : c.heatmap,
+        heatmap: needHeat ? { building: target.building, version: c.version, data: heatmap.failed ? null : heatmap.data } : c.heatmap,
       };
       set({ confirmed: share(server, state.provisional, c), provisional: null, busy: false, offset });
     });

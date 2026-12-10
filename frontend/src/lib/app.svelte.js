@@ -7,7 +7,7 @@ import { createEngineSource } from './engine-source.js';
 import { readURL, writeURL, normalizeQuery } from './urlstate.js';
 import { readPins, writePins, togglePin as toggle, pinKey, savedRooms } from './pins.js';
 import { announce } from './announce.js';
-import { clockFromHHMM, duration, stamp } from './time.js';
+import { clockFromHHMM, duration, stamp, toMinutes } from './time.js';
 import { DEFAULT_SOON, byMostFree } from './status.js';
 
 export const REFRESH_MS = 60_000;
@@ -60,11 +60,14 @@ export function contextParts(snapshot = app.shown, query = app.query) {
   const live = R.campusTime(new Date(app.now + (app.data.offset ?? 0)));
   const day = ctx?.day || query.day || live.day;
   const at = ctx?.at || query.at || live.at;
-  const preview = ctx ? ctx.preview : Boolean(query.day || query.at);
-  const lead = preview ? 'Planning for' : snapshot?.offline ? 'Last known' : 'Now';
+  // An unparseable time is a validation problem, never a "planned" moment.
+  const preview = ctx ? ctx.preview : Boolean(query.day || toMinutes(query.at) !== null);
+  // Data the last refresh could not renew is a last-known answer, never "Now".
+  const stale = snapshot && (snapshot.offline || !['success', 'empty', 'refreshing', 'loading'].includes(app.data.phase));
+  const lead = preview ? 'Planning for' : stale ? 'Last known' : 'Now';
   const q = snapshot?.query || query;
   const window = q.until ? `until ${clockFromHHMM(q.until)}` : q.for ? `for ${duration(q.for)} or more` : '';
-  return { lead, day, time: clockFromHHMM(at), window, preview, offline: !!snapshot?.offline };
+  return { lead, day, time: clockFromHHMM(at), window, preview, offline: !!stale };
 }
 
 export function contextSentence(snapshot, query) {

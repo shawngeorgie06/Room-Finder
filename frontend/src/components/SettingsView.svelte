@@ -111,7 +111,7 @@
   <div><dt>Rooms</dt><dd class="num">{info?.rooms ?? '–'}</dd></div>
   <div><dt>Buildings</dt><dd class="num">{info?.buildings ?? '–'}</dd></div>
   <div><dt>Imported</dt><dd>{info?.imported_at ? stamp(info.imported_at, 0) : 'Unknown'}</dd></div>
-  <div><dt>File</dt><dd class="file">{info?.filename || 'Unknown'}</dd></div>
+  <div><dt>File</dt><dd class="file">{info?.source_filename || info?.filename || 'Unknown'}</dd></div>
 </dl>
 
 <h2 class="group-title">Update the schedule</h2>
@@ -135,11 +135,11 @@
 
 <h2 class="group-title">Export a saved semester</h2>
 <div class="group pad">
-  <label class="field"><span>Semester</span>
+  <div class="field"><label for="export-term" class="label">Semester</label>
     <select id="export-term" class="input" bind:value={term} disabled={!terms.length}>
       {#each terms as t (t.term)}<option value={String(t.term)}>{t.semester || t.term} ({t.filename || 'saved schedule'})</option>{/each}
     </select>
-  </label>
+  </div>
   <p class="muted small" id="export-note">{termsNote}</p>
   <button type="button" class="btn" id="export-btn" disabled={exporting} onclick={exportSchedule}><Icon name="download" size={18} />Export schedule</button>
 </div>

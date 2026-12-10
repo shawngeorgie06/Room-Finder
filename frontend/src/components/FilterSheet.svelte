@@ -40,29 +40,29 @@
     <button type="button" class="icon-btn" aria-label="Close filters" onclick={close}><Icon name="close" /></button>
   </header>
   <form class="body" onsubmit={event => { event.preventDefault(); apply(); }}>
-    <label class="field"><span>Day</span>
+    <div class="field"><label for="f-day" class="label">Day</label>
       <select id="f-day" class="input" bind:value={day} bind:this={fields.day}>
         <option value="">Today</option>
         {#each DAYS as d (d)}<option value={d}>{d}</option>{/each}
       </select>
-    </label>
+    </div>
     <div class="pair">
       <label class="field"><span>From (Eastern)</span><input id="f-at" class="input" type="time" bind:value={at} bind:this={fields.at} /></label>
       <label class="field"><span>Until (Eastern)</span><input id="f-until" class="input" type="time" bind:value={until} bind:this={fields.until} /></label>
     </div>
     <p class="hint faint">Leave From empty to mean right now.</p>
-    <label class="field"><span>Free for at least</span>
+    <div class="field"><label for="f-for" class="label">Free for at least</label>
       <select id="f-for" class="input" bind:value={minutes} bind:this={fields.for} disabled={!!until}>
         {#each durations as [value, text] (value)}<option {value}>{text}</option>{/each}
       </select>
-    </label>
+    </div>
     {#if until}<p class="hint faint">An end time already sets how long it must stay free.</p>{/if}
-    <label class="field"><span>Call it closing soon within</span>
-      <select class="input" bind:value={soon}>
+    <div class="field"><label for="f-soon" class="label">Call it closing soon within</label>
+      <select id="f-soon" class="input" bind:value={soon}>
         {#each ['15', '30', '45', '60'] as m (m)}<option value={m}>{m} minutes</option>{/each}
         {#if !['15', '30', '45', '60'].includes(soon)}<option value={soon}>{soon} minutes</option>{/if}
       </select>
-    </label>
+    </div>
     <label class="check"><input type="checkbox" bind:checked={freeAllDay} />Only rooms free for the rest of the day</label>
     <p class="error-text" role="alert" id="filter-error">{error}</p>
     <button type="submit" hidden tabindex="-1">Apply</button>

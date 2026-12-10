@@ -335,3 +335,47 @@ test('destroy detaches layers and callbacks even when the Leaflet map is then re
   expect(result.retry).toBe(false);
   expect(errors).toEqual([]);
 });
+
+// The app's own map view, built on the adapter above.
+test.describe('app map view', () => {
+  test('shows each building with its free count, credits OSM, and opens a building from a marker or the list', async ({ page, appURL, externalRequests }) => {
+    await page.route('https://tile.openstreetmap.org/**', tiles);
+    await page.goto(`${appURL}/?view=map`);
+    const map = page.locator('.map-wrap');
+    await expect(map.locator('.map-label', { hasText: 'CKB · 2 free' })).toBeVisible();
+    await expect(map.locator('.map-label', { hasText: 'FMH · 0 free' })).toBeVisible();
+    await expect(map.locator('.leaflet-control-attribution a[href="https://www.openstreetmap.org/copyright"]')).toBeVisible();
+    await expect(page.locator('[data-map-state]')).toHaveCount(0);
+    await page.locator('path.leaflet-interactive').first().click({ force: true });
+    await expect(page.getByRole('dialog', { name: /^Building / })).toBeVisible();
+    await page.keyboard.press('Escape');
+    const list = page.getByRole('region', { name: 'Building list' });
+    await list.getByRole('button', { name: /FMH/ }).click();
+    await expect(page.getByRole('dialog', { name: 'Building FMH' })).toBeVisible();
+    expect(externalRequests).toEqual([]);
+  });
+
+  test('failed tiles say so, offer Retry, and keep the building list usable', async ({ page, appURL }) => {
+    let denied = true;
+    await page.route('https://tile.openstreetmap.org/**', route => (denied ? route.fulfill({ status: 403, body: 'Denied' }) : tiles(route)));
+    await page.goto(`${appURL}/?view=map`);
+    const note = page.locator('[data-map-state]');
+    await expect(note).toHaveAttribute('data-map-state', 'base-error');
+    await expect(note).toContainText('building list');
+    await expect(page.getByRole('region', { name: 'Building list' }).getByRole('button', { name: /CKB/ })).toBeVisible();
+    denied = false;
+    await note.getByRole('button', { name: 'Retry map' }).click();
+    await expect(page.locator('[data-map-state]')).toHaveCount(0);
+  });
+
+  test('the home preview is one inert button with its attribution outside it', async ({ page, appURL }) => {
+    await page.route('https://tile.openstreetmap.org/**', tiles);
+    await page.goto(appURL);
+    const preview = page.getByRole('button', { name: 'Open the campus map' });
+    await expect(preview.locator('.leaflet-container')).toBeAttached();
+    await expect(preview.locator('a')).toHaveCount(0);
+    await expect(page.locator('.credit a[href="https://www.openstreetmap.org/copyright"]')).toBeVisible();
+    await preview.click();
+    await expect(page).toHaveURL(/view=map/);
+  });
+});

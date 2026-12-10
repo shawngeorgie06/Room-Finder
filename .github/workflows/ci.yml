@@ -50,9 +50,11 @@ jobs:
           skipped = list(report.iter('skipped'))
           assert not skipped, f'{len(skipped)} unexpectedly skipped tests'
           PY
-      - name: Verify generated CSS and service-worker asset consistency
+      - name: Frontend unit tests (store state transitions)
+        run: npm run test:unit
+      - name: Verify the committed frontend build and service-worker precache
         run: |
-          npm run check:css
+          npm run check:build
           python -m pytest tests/test_service_worker_cache.py -q
       - name: Install matching Chromium
         run: npx playwright install --with-deps chromium

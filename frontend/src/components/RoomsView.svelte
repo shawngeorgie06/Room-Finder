@@ -42,7 +42,7 @@
     <div class="chips" role="group" aria-label="Building">
       <button type="button" class="chip" aria-pressed={!app.query.building} onclick={() => setBuildingFilter('')}>All</button>
       {#each chips as chip (chip.code)}
-        <button type="button" class="chip" aria-pressed={app.query.building === chip.code} onclick={() => setBuildingFilter(chip.code)}>{chip.code}<span class="count num">{chip.count}</span></button>
+        <button type="button" class="chip" aria-pressed={app.query.building === chip.code} onclick={() => setBuildingFilter(chip.code)}>{chip.code}{' '}<span class="count num">{chip.count}</span></button>
       {/each}
     </div>
   {/if}

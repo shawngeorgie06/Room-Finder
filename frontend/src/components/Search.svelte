@@ -22,8 +22,10 @@
     if (!model.empty && !model.buildings.length && !model.rooms.length) {
       for (const n of model.nearby) out.push({ ...n, group: 'Did you mean' });
     } else {
-      for (const b of model.buildings) out.push({ kind: 'building', data: b, group: 'Buildings' });
-      for (const r of model.rooms) out.push({ kind: 'room', data: r, group: 'Rooms' });
+      const buildings = model.buildings.map(b => ({ kind: 'building', data: b, group: 'Buildings' }));
+      const rooms = model.rooms.map(r => ({ kind: 'room', data: r, group: 'Rooms' }));
+      // A query with a number is almost always a room ("CKB 217"): list rooms first.
+      out.push(...(/\d/.test(model.query) ? [...rooms, ...buildings] : [...buildings, ...rooms]));
     }
     if (model.findRoom) out.push({ kind: 'find', group: '' });
     return out;

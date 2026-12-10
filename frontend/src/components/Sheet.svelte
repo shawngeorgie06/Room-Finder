@@ -13,9 +13,9 @@
   });
 </script>
 
-<div class="overlay {kind}">
+<div class="overlay {kind}" {id}>
   <div class="scrim" data-overlay-scrim aria-hidden="true" onclick={() => onclose()}></div>
-  <div bind:this={panel} {id} class="panel" class:wide role="dialog" aria-modal="true" aria-hidden="false"
+  <div bind:this={panel} class="panel" class:wide role="dialog" aria-modal="true" aria-hidden="false"
     aria-label={label} aria-labelledby={labelledby}>
     {#if kind !== 'full'}<div class="grab" aria-hidden="true"></div>{/if}
     {@render children()}

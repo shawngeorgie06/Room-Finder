@@ -344,3 +344,34 @@ describe('coherence', () => {
     expect(store.state.confirmed.query.at).toBe('15:00');
   });
 });
+
+describe('engine source', async () => {
+  const { createEngineSource } = await import('../src/lib/engine-source.js');
+  it('loads a new version at once, rate-limits repeats, and revalidates by ETag', async () => {
+    let t = 0;
+    const requests = [];
+    let body = dataset('v1', BASE_ROOMS);
+    const fetchImpl = async (url, init) => {
+      requests.push(init.headers['If-None-Match'] || null);
+      if (init.headers['If-None-Match'] === `"${body.version}"`) return new Response(null, { status: 304 });
+      return new Response(JSON.stringify(body), { headers: { ETag: `"${body.version}"` } });
+    };
+    const source = createEngineSource({ fetchImpl, now: () => t, defer: fn => fn() });
+    source.want('v1');
+    await tick();
+    expect(source.version()).toBe('v1');
+    source.want('v1');
+    expect(requests).toHaveLength(1);
+    source.want('v2'); // the server moved on; our copy is still v1
+    await tick();
+    expect(requests).toEqual([null, '"v1"']);
+    source.want('v2'); // same request again within the window: skipped
+    expect(requests).toHaveLength(2);
+    body = dataset('v2', BASE_ROOMS.slice(1));
+    t = 10_001;
+    source.want('v2');
+    await tick();
+    expect(source.version()).toBe('v2');
+    expect(source.index().rooms).toHaveLength(3);
+  });
+});
