@@ -1,13 +1,19 @@
 <script>
   // How busy the building is through the week: rooms with a class each hour.
+  // A payload without days and hours arrays draws nothing (like master).
+  import { heatShape } from '../lib/store.js';
   let { data } = $props();
   const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-  const rows = $derived(data.days.map((counts, i) => ({ day: DAYS[i], counts }))
-    .filter((row, i) => !(i >= 5 && row.counts.every(n => n === 0))));
+  const ok = $derived(heatShape(data));
+  const rows = $derived(ok ? data.days.map((counts, i) => ({ day: DAYS[i], counts }))
+    .filter((row, i) => !(i >= 5 && row.counts.every(n => n === 0))) : []);
   const level = n => (data.total_rooms ? Math.max(0, Math.min(1, n / data.total_rooms)) : 0);
   const hourLabel = h => `${h % 12 || 12} ${h < 12 ? 'AM' : 'PM'}`;
 </script>
 
+{#if !ok}
+<p class="muted none">Weekly schedule unavailable.</p>
+{:else}
 <div class="heat" style="--cols:{data.hours.length}">
   <span></span>
   {#each data.hours as h (h)}<span class="hour">{[7, 12, 17, 21].includes(h) ? `${h % 12 || 12}${h < 12 ? 'a' : 'p'}` : ''}</span>{/each}
@@ -19,6 +25,7 @@
   {/each}
 </div>
 <p class="legend faint"><span class="swatch quiet"></span>Quiet <span class="swatch busy"></span>Busy · hover a cell for the count</p>
+{/if}
 
 <style>
   .heat { display: grid; grid-template-columns: 30px repeat(var(--cols), 1fr); gap: 2px; align-items: center; }
