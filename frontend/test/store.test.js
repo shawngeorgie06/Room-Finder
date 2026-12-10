@@ -330,6 +330,19 @@ describe('ended windows are decided by the server', () => {
   });
 });
 
+describe('a room tap after a live window ends', () => {
+  it('goes to the server for the whole screen, which reports the ended window', async () => {
+    await loaded();
+    await store.setTarget({ query: { ...LIVE, until: '13:01' } });
+    expect(store.state.phase).toBe('success');
+    clock += 60_000; // 13:01:20 on the server: the window has ended
+    const before = server.calls.length;
+    await store.setTarget({ room: { building: 'FMH', room: '101' } });
+    expect(server.calls.slice(before).map(u => u.pathname)).not.toEqual(['/api/room/schedule']);
+    expect(store.state.phase).toBe('window-ended');
+  });
+});
+
 describe('coherence', () => {
   it('retries a mixed-version answer once, then reports it without publishing', async () => {
     make();

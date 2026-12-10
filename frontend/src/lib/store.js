@@ -211,6 +211,18 @@ export function createStore({ request, engine, now = () => Date.now(),
     return lo.day === hi.day && (!!q.at || lo.at === hi.at);
   }
 
+  /**
+   * Whether a live window may have ended on the server by now. Only used to
+   * route a request to the server (never to reject it), so it errs late: the
+   * latest the server's time can be.
+   */
+  function windowMayHaveEnded(q) {
+    if (!q.until || q.at) return false;
+    if (!usableSample()) return true;
+    const latest = R.campusTime(new Date(serverNow() + clockUncertainty(sample, mono()) + sample.rtt));
+    return !!R.validateQuery(q, latest.at) || latest.day !== state.confirmed?.context?.day;
+  }
+
   /** A live, verified snapshot accepted less than FRESH_MS ago (monotonic). */
   function fresh(c) {
     return !!c && !c.offline && c.verified && ageOk(mono() - c.acceptedAt, FRESH_MS);
@@ -305,6 +317,9 @@ export function createStore({ request, engine, now = () => Date.now(),
   // same version) is not a disagreement; the final commit judges it.
   function packetContradicts(guess, key, packet, context = guess?.context) {
     if (!guess || !packet) return false;
+    // The weekly heatmap is optional: one of another version is retried, then
+    // marked failed (invariant 10); it says nothing against the engine.
+    if (key === 'heatmap' && packet.version && packet.version !== guess.version) return false;
     if (packet.version && packet.version !== guess.version) return true;
     const infoVersion = packet.data?.schedule_version;
     if (key === 'info') return !!infoVersion && infoVersion !== guess.version;
@@ -481,8 +496,10 @@ export function createStore({ request, engine, now = () => Date.now(),
       return Promise.resolve();
     }
     // Invariant 9: a room opened on a snapshot that can vouch for its minute
-    // asks for that room alone.
-    const roomOnly = openingRoom && !openingBuilding && reusable && !!c.context && (!state.busy || pending === 'room');
+    // asks for that room alone. A live window that may have ended since is
+    // the server's call for the whole screen (like master's refresh()).
+    const roomOnly = openingRoom && !openingBuilding && reusable && !!c.context && (!state.busy || pending === 'room')
+      && !windowMayHaveEnded(target.query);
     let provisional = null;
     if (interactive && localAllowed(target.query)) {
       try { provisional = roomOnly ? localRoom(c, target) : localFull(c, target); }

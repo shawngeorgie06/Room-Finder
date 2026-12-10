@@ -89,7 +89,7 @@
     <input bind:this={input} id="{id}-input" class="input" type="text" inputmode="search" role="combobox" autocomplete="off" spellcheck="false"
       aria-label="Search rooms and buildings" aria-autocomplete="list" aria-expanded={open} aria-controls="{id}-list"
       aria-activedescendant={open && active >= 0 ? `${id}-opt-${active}` : undefined} aria-keyshortcuts="/"
-      placeholder="Search rooms and buildings" bind:value={text} onfocus={() => (open = true)} oninput={() => { open = true; activeKey = ''; }} {onkeydown} />
+      placeholder="Rooms or buildings" bind:value={text} onfocus={() => (open = true)} oninput={() => { open = true; activeKey = ''; }} {onkeydown} />
     {#if mode === 'inline'}<kbd class="hint" aria-hidden="true">/</kbd>{/if}
     {#if mode === 'overlay'}<button type="button" class="btn quiet" onclick={onclose}>Cancel</button>{/if}
   </div>
