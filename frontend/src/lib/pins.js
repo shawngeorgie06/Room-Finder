@@ -4,15 +4,17 @@ export const PIN_KEY = 'pinnedRooms';
 
 export const pinKey = (building, room) => `${building}|${room}`;
 
-export function readPins(storage = globalThis.localStorage) {
+export function readPins(storage) {
   try {
+    // Inside the try: the localStorage getter itself throws when storage is blocked.
+    storage ??= globalThis.localStorage;
     const pins = JSON.parse(storage.getItem(PIN_KEY) || '[]');
     return Array.isArray(pins) ? pins.filter(pin => typeof pin === 'string' && pin.includes('|')) : [];
   } catch { return []; }
 }
 
-export function writePins(pins, storage = globalThis.localStorage) {
-  try { storage.setItem(PIN_KEY, JSON.stringify(pins)); } catch { /* private mode: pins last for this tab */ }
+export function writePins(pins, storage) {
+  try { storage ??= globalThis.localStorage; storage.setItem(PIN_KEY, JSON.stringify(pins)); } catch { /* private mode: pins last for this tab */ }
 }
 
 export function togglePin(pins, building, room) {

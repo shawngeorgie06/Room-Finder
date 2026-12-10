@@ -27,7 +27,10 @@ function builtFiles(root) {
 
 function expectedWorker(root) {
   const filename = path.join(root, 'static/sw.js');
-  const source = fs.readFileSync(filename, 'utf8');
+  const raw = fs.readFileSync(filename, 'utf8');
+  // A checkout with core.autocrlf has CRLF endings: match on LF, write back as found.
+  const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+  const source = raw.replace(/\r\n/g, '\n');
   const matches = [...source.matchAll(/^const PRECACHE = \[\n([\s\S]*?)\n\];$/gm)];
   if (matches.length !== 1) throw new Error('Expected exactly one multi-line PRECACHE declaration in static/sw.js');
   const current = matches[0][1].split('\n').map(line => /^\s*'([^']+)',\s*$/.exec(line)?.[1]);
@@ -37,7 +40,8 @@ function expectedWorker(root) {
   if (home !== 0) throw new Error("PRECACHE must start with '/'");
   const next = ['/', ...builtFiles(root), ...kept.slice(1)];
   const block = `const PRECACHE = [\n${next.map(entry => `  '${entry}',`).join('\n')}\n];`;
-  return { filename, source, text: source.slice(0, matches[0].index) + block + source.slice(matches[0].index + matches[0][0].length) };
+  const text = source.slice(0, matches[0].index) + block + source.slice(matches[0].index + matches[0][0].length);
+  return { filename, source: raw, text: eol === '\n' ? text : text.replace(/\n/g, eol) };
 }
 
 function main(args) {

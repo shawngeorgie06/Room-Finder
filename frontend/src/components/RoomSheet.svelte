@@ -59,7 +59,8 @@
     params.delete('room'); params.delete('roomBuilding');
     for (const [k, v] of Object.entries(roomParams(target))) params.set(k, v);
     url.search = params.toString();
-    await copyText(url.href);
+    // On failure copyText has already offered the link to copy by hand.
+    if (!(await copyText(url.href))) return;
     copied = true;
     announce('Link to this room copied.');
     setTimeout(() => (copied = false), 1500);
