@@ -242,7 +242,7 @@ test('phone room sheet: one-line title, 44px tools in a row, the answer before t
   const sheet = roomSheet(page);
   await expect(sheet.locator('#room-status')).toContainText('Free until 4:00');
   await settled(sheet);
-  expect((await sheet.locator('#room-title').boundingBox()).height).toBeLessThan(40);
+  expect((await sheet.locator('#room-title').boundingBox()).height).toBeLessThan(56);
   const tools = await sheet.locator('.tools button').evaluateAll(els => els.map(e => e.getBoundingClientRect().toJSON()));
   expect(tools).toHaveLength(3);
   for (const b of tools) {

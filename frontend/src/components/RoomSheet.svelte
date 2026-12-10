@@ -8,6 +8,7 @@
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
   import Timeline from './Timeline.svelte';
+  import Badge from './Badge.svelte';
   import SurfaceStatus from './SurfaceStatus.svelte';
 
   const target = $derived(app.room);
@@ -70,8 +71,8 @@
 <Sheet kind="side" label="Room {target.building} {target.room}" onclose={closeRoom} id="room-sheet" initial="self">
   <header class="head">
     <div class="ident">
-      <p class="building">{target.building}{name ? ` · ${name}` : ''}</p>
-      <h2 class="room num" id="room-title">{target.room}</h2>
+      <p class="building"><Badge code={target.building} size="md" />{#if name}<span><span class="sr-only"> · </span>{name}</span>{/if}</p>
+      <h2 class="room mono" id="room-title">{target.room}</h2>
     </div>
     <div class="tools">
       <button type="button" class="icon-btn" aria-pressed={pinned} aria-label={pinned ? 'Unsave room' : 'Save room'} onclick={() => togglePin(target.building, target.room)}>
@@ -129,27 +130,29 @@
 <style>
   .head { display: flex; align-items: flex-start; gap: 8px; padding: 10px 8px 6px 16px; }
   .ident { flex: 1; min-width: 0; }
-  .building { margin: 0; font-size: 14px; color: var(--text-2); overflow-wrap: anywhere; }
-  .room { font-size: 28px; font-weight: 650; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .building { display: flex; align-items: center; gap: 8px; margin: 4px 0 0; font-size: 14px; font-weight: 600; color: var(--text-2); overflow-wrap: anywhere; }
+  .room { margin-top: 6px; font-size: 44px; font-weight: 700; line-height: 1; letter-spacing: -0.05em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tools { display: flex; flex: none; }
   .tools [aria-pressed='true'] { color: var(--soon-dot); }
   .answer { padding: 2px 16px 12px; }
   .status-line { margin: 0; font-size: 18px; }
-  .status-line .status { font-size: 18px; font-weight: 600; }
-  .status-line .status::before { width: 10px; height: 10px; }
+  .status-line .status { font-size: 20px; font-weight: 700; }
+  .status-line .status::before { width: 11px; height: 11px; }
   .next { margin: 4px 0 0; font-size: 14px; }
   .day { padding: 12px 16px 4px; border-top: 1px solid var(--line); }
-  .day-title { font-size: 14px; font-weight: 600; color: var(--text-2); margin-bottom: 8px; }
+  .day-title { font-size: 12px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--text-2); margin-bottom: 10px; }
   .classes { position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px 16px 16px; }
   .class-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
   .class { display: grid; gap: 1px; padding: 10px 0; border-bottom: 1px solid var(--line); }
-  .class.past { opacity: 0.55; }
-  .when { font-size: 14px; font-weight: 600; }
+  .class.past { opacity: 0.5; }
+  .class.current { margin: 0 -10px; padding: 10px; border-radius: 10px; border-bottom-color: transparent; background: var(--busy-soft); }
+  .when { font-family: var(--mono); font-size: 13px; font-weight: 700; letter-spacing: -0.02em; }
   .what { font-size: 15px; overflow-wrap: anywhere; }
   .who { font-size: 13px; }
   .tag { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 4px; background: var(--busy-soft); color: var(--busy); font-size: 12px; font-weight: 600; }
-  .now-mark { display: flex; align-items: center; gap: 8px; padding: 6px 0; color: var(--accent-text); font-size: 13px; font-weight: 600; }
-  .now-mark::after { content: ''; flex: 1; height: 2px; background: var(--accent); border-radius: 1px; }
+  .now-mark { display: flex; align-items: center; gap: 8px; padding: 8px 0; color: var(--brand); font-size: 12px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; }
+  .now-mark::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--brand); }
+  .now-mark::after { content: ''; flex: 1; height: 2px; background: var(--brand); border-radius: 1px; }
   .none { padding: 16px 0; margin: 0; }
   @media (min-width: 900px) { .classes { padding-bottom: 24px; } }
 </style>
