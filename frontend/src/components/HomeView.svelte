@@ -138,8 +138,7 @@
   .check.small input { width: 18px; height: 18px; }
   .geo { font-size: 13px; margin: 0 4px 8px; }
   .count { display: grid; justify-items: end; flex: none; }
-  .name { color: var(--text); font-size: 15px; font-weight: 600; white-space: nowrap; }
-  @media (max-width: 380px) { .name { white-space: normal; } }
+  .name { color: var(--text); font-size: 15px; font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
   .meter { display: block; height: 5px; margin-top: 7px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
   .meter span { display: block; height: 100%; border-radius: 3px; background: var(--free-dot); }
   .meter .soon { background: var(--soon-dot); }

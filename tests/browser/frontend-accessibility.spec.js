@@ -242,7 +242,8 @@ test('phone room sheet: one-line title, 44px tools in a row, the answer before t
   const sheet = roomSheet(page);
   await expect(sheet.locator('#room-status')).toContainText('Free until 4:00');
   await settled(sheet);
-  expect((await sheet.locator('#room-title').boundingBox()).height).toBeLessThan(56);
+  expect(await sheet.locator('#room-title').evaluate(el => el.scrollWidth <= el.clientWidth
+    && el.getBoundingClientRect().height < parseFloat(getComputedStyle(el).lineHeight) * 1.5)).toBe(true);
   const tools = await sheet.locator('.tools button').evaluateAll(els => els.map(e => e.getBoundingClientRect().toJSON()));
   expect(tools).toHaveLength(3);
   for (const b of tools) {
@@ -370,24 +371,36 @@ test.describe('long identifiers at 320px', () => {
     { building: 'SCIENCE-AND-TECHNOLOGY-CENTER-ANNEX', room: '217', days: [0], time_start: '16:00', time_end: '17:00', capacity: 30, course: 'T 2', title: 'x', instructor: 'y', term: 202690 },
   ], { option: true }] });
 
-  test('rows and the room sheet never clip or squeeze the room identifier', async ({ page, appURL }) => {
-    await page.setViewportSize({ width: 320, height: 700 });
-    await ready(page, appURL);
-    const fits = locator => locator.evaluate(el => el.scrollWidth <= el.clientWidth && el.clientWidth > 0);
-    for (const room of ['FITCENTR', '217']) {
-      const title = page.locator('#rooms-list li', { hasText: room }).locator('.title');
-      await expect(title).toBeVisible();
-      expect(await fits(title)).toBe(true);
-      expect((await title.boundingBox()).height).toBeLessThan(40); // one line
-    }
-    for (const status of await page.locator('#rooms-list .status').all()) {
-      const box = await status.boundingBox();
-      expect(box.x + box.width).toBeLessThanOrEqual(320);
-    }
-    await tapRoom(page, 'CKB', 'FITCENTR');
-    const sheet = roomSheet(page);
-    await settled(sheet);
-    expect(await fits(sheet.locator('#room-title'))).toBe(true);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  });
+  for (const width of [320, 390]) {
+    test(`at ${width}px rows and the room sheet never clip or squeeze the room identifier`, async ({ page, appURL }) => {
+      await page.addInitScript(() => localStorage.setItem('pinnedRooms', JSON.stringify(['SCIENCE-AND-TECHNOLOGY-CENTER-ANNEX|OLD217'])));
+      await page.setViewportSize({ width, height: 700 });
+      await ready(page, appURL);
+      const fits = locator => locator.evaluate(el => el.scrollWidth <= el.clientWidth && el.clientWidth > 0);
+      const oneLine = locator => locator.evaluate(el => el.getBoundingClientRect().height < parseFloat(getComputedStyle(el).lineHeight) * 1.5);
+      const check = async () => {
+        for (const row of await page.locator('#rooms-list li').all()) {
+          const title = row.locator('.title');
+          expect(await fits(title)).toBe(true);
+          expect(await oneLine(title)).toBe(true);
+          const button = await row.locator('button.row').boundingBox();
+          const status = await row.locator('.status').boundingBox();
+          expect(status.x).toBeGreaterThanOrEqual(button.x);
+          expect(status.x + status.width).toBeLessThanOrEqual(button.x + button.width + 0.5);
+        }
+      };
+      await expect(page.locator('#rooms-list li', { hasText: 'FITCENTR' })).toBeVisible();
+      await check();
+      await page.goto(appURL + '?view=rooms&saved=1');
+      await expect(page.locator('#rooms-list')).toContainText('Not in this schedule');
+      await check();
+      await page.goto(appURL + '?view=rooms');
+      await tapRoom(page, 'CKB', 'FITCENTR');
+      const sheet = roomSheet(page);
+      await settled(sheet);
+      expect(await fits(sheet.locator('#room-title'))).toBe(true);
+      expect(await oneLine(sheet.locator('#room-title'))).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    });
+  }
 });

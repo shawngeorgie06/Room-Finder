@@ -35,16 +35,19 @@
 </li>
 
 <style>
-  .room { display: flex; align-items: center; padding-right: 4px; }
+  .room { display: flex; align-items: center; padding-right: 4px; container-type: inline-size; }
   .room .row {
     flex: 1; min-width: 0; min-height: 64px;
     display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 14px;
   }
-  /* Narrow phones: the identifier keeps the full width; status goes under it. */
-  @media (max-width: 380px) {
-    .room .row { grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; }
-    .room .state { grid-column: 2; justify-items: start; gap: 4px; }
-    .room :global(.badge) { align-self: start; margin-top: 4px; }
+  /* Phone-width rows: the identifier keeps the whole text column and the
+     status goes under it, wrapping rather than spilling into the star. */
+  @container (max-width: 480px) {
+    .room .row { grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; }
+    .room .state { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
+    .room .runway { width: 48px; }
+    .room .state .status { white-space: normal; }
+    .room :global(.badge) { align-self: start; margin-top: 4px; max-width: 5.5em; }
   }
   .title { font-size: 20px; font-weight: 700; line-height: 1.1; }
   .busy .title { color: var(--text-2); }
