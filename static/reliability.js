@@ -67,6 +67,8 @@
       timer = setTimeout(() => { controller.abort(); reject(failure('timeout', 'The server took too long to respond.')); }, timeoutMs);
     });
     try {
+      // sentAt..receivedAt brackets the server's X-Server-Time: the clock sample's round trip.
+      const sentAt = Date.now();
       return await Promise.race([stop, (async () => {
         const response = await fetchImpl(url, { ...init, signal: controller.signal });
         if (!response.ok) {
@@ -105,7 +107,7 @@
         // Server clock in ms, only from a live response: a replay's header is as old as the copy.
         const rawServerTime = Number(get('X-Server-Time'));
         const serverTime = cache === 'network' && Number.isFinite(rawServerTime) && rawServerTime > 0 ? rawServerTime : null;
-        return { data, filename, fetchedAt, cache, serverTime, receivedAt: Date.now(), version: get('X-Schedule-Version'),
+        return { data, filename, fetchedAt, cache, serverTime, sentAt, receivedAt: Date.now(), version: get('X-Schedule-Version'),
           context: day && at && timezone && preview !== null ? { day, at, timezone, preview: preview === '1' } : null };
       })()]);
     } catch (error) {

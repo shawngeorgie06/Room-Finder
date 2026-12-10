@@ -10,25 +10,45 @@
  *
  * Everything renders from `provisional ?? confirmed` (see visible()).
  *
- * Rules, each enforced in exactly one place below:
- *  - Every request takes a generation ticket; only the latest may commit.
- *  - Starting any request drops the previous provisional layer (supersession).
- *  - Failure, rejection, a schedule-version mismatch or an `offline` event
- *    drops the provisional layer in the same state update as the error.
- *  - Agreement (canonical JSON, sorted keys) promotes the local panels to
- *    confirmed keeping their object identity, so nothing re-renders.
- *    Disagreement takes the server's panels.
- *  - A local answer is allowed only when localAllowed() says so.
- *  - Engine errors (a 4xx-shaped answer such as an ended window) never become
- *    a local answer: when unsure, the server decides.
+ * Invariants, each enforced in exactly one place below:
+ *  1. Only a direct user interaction (setTarget) may answer locally. Every
+ *     refresh, Retry, reconnect, coherence retry and follow-up is network-only:
+ *     run() answers locally only when called with `interactive`.
+ *  2. Every request takes a generation ticket; only the latest may commit.
+ *     Starting a request, and going offline, cancel the one before it, so no
+ *     late answer (success or failure) can change the screen afterwards.
+ *  3. The provisional layer leaves the screen only through set(). Leaving
+ *     without the server's agreement (failure, rejection, supersession by a
+ *     network-only request, a version mismatch, disagreement or `offline`)
+ *     suspends local answers until the next live, verified full commit that
+ *     did not itself contradict a guess.
+ *  4. When the server contradicts a guess, the engine copy that made it is
+ *     distrusted: local answers wait for a different copy (a newer version, or
+ *     a fresh download of the same one).
+ *  5. The server clock is the best sample seen (smallest round trip), replaced
+ *     as it ages or if a new sample contradicts it. Its uncertainty is half the
+ *     round trip plus a margin plus drift; when the interval around "now"
+ *     (stretched by one round trip) spans a minute boundary that the query
+ *     depends on, the server answers instead.
+ *  6. Agreement (canonical JSON, sorted keys) promotes the local panels to
+ *     confirmed keeping their object identity, so nothing re-renders.
+ *     Disagreement takes the server's panels.
+ *  7. A panel the server could not give (a failed heatmap) is stored as
+ *     failed, never as an answer, so asking again re-requests it.
+ *  8. Engine errors (a 4xx-shaped answer such as an ended window) never become
+ *     a local answer: when unsure, the server decides.
  */
 import { R, Engine, DAYS } from './shared.js';
 import { toMinutes } from './time.js';
 
 export const FRESH_MS = 90_000;
+export const CLOCK_MARGIN_MS = 500;
+export const CLOCK_MAX_AGE_MS = 10 * 60_000;
+const CLOCK_DRIFT = 1e-3; // ms of doubt per ms since the sample
 export const TERMINAL = new Set(['invalid', 'window-ended']);
 const HEALTHY = new Set(['success', 'empty']);
 const PANELS = ['buildings', 'rooms', 'roster', 'info', 'detail', 'heatmap'];
+const ANSWERED = ['buildings', 'rooms', 'roster', 'detail', 'heatmap', 'context', 'version'];
 
 /** JSON with object keys sorted at every level: equal data, equal text. */
 export function canonical(value) {
@@ -42,6 +62,7 @@ export function canonical(value) {
 export const same = (a, b) => canonical(a) === canonical(b);
 export const queryKey = query => R.queryParams(query, true).toString();
 const roomMatches = (a, b) => !!a && !!b && a.building === b.building && a.room === b.room;
+const heatReady = (c, building) => !!c?.heatmap && c.heatmap.building === building && c.heatmap.version === c.version && !c.heatmap.failed;
 
 /** What the screen shows. */
 export function visible(state) {
@@ -52,17 +73,28 @@ function failure(kind, message) {
   return Object.assign(new Error(message), { kind });
 }
 
+/** Clock sample from one live packet: offset ± half its round trip. */
+export function clockSample(packet) {
+  if (!packet || !packet.serverTime || !packet.receivedAt || !packet.sentAt || packet.receivedAt < packet.sentAt) return null;
+  return { offset: packet.serverTime - (packet.sentAt + packet.receivedAt) / 2, rtt: packet.receivedAt - packet.sentAt, at: packet.receivedAt };
+}
+export function clockUncertainty(sample, t) {
+  return sample.rtt / 2 + CLOCK_MARGIN_MS + CLOCK_DRIFT * Math.max(0, t - sample.at);
+}
+
 /**
  * deps:
  *   request(url, {signal})  reliability.request or a test double
- *   engine                  {index(), version(), want(version)}
+ *   engine                  {index(), version(), copy(), want(version), refetch()}
  *   now()                   client clock in ms
  *   online()                navigator.onLine !== false
  */
 export function createStore({ request, engine, now = () => Date.now(), online = () => true, query }) {
   const gen = R.createGeneration();
   const listeners = new Set();
-  let blockedVersion = null; // engine copy the server has contradicted
+  let suspended = false;  // invariant 3: a guess was taken back
+  let distrusted = null;  // invariant 4: the engine copy the server contradicted
+  let sample = null;      // invariant 5: the best server-clock sample
   let state = Object.freeze({
     target: { query, room: null, building: '' },
     confirmed: null,
@@ -75,29 +107,49 @@ export function createStore({ request, engine, now = () => Date.now(), online = 
     requested: 0,
   });
 
-  function set(patch) {
+  // The only writer. A guess that leaves the screen without agreement, and is
+  // not replaced by a newer guess, suspends local answers (invariant 3).
+  function set(patch, { agreed = false } = {}) {
+    if (state.provisional && 'provisional' in patch && patch.provisional !== state.provisional
+        && !patch.provisional && !agreed) suspended = true;
     state = Object.freeze({ ...state, ...patch });
     for (const fn of listeners) fn(state);
   }
 
+  // ── The server clock (invariant 5) ─────────────────────────────────────
   function noteClock(packets) {
-    const live = packets.filter(p => p && p.serverTime && p.receivedAt);
-    if (!live.length) return state.offset;
-    const latest = live.reduce((a, b) => (b.receivedAt > a.receivedAt ? b : a));
-    return latest.serverTime - latest.receivedAt;
+    for (const packet of packets) {
+      const next = clockSample(packet);
+      if (!next) continue;
+      const t = next.at;
+      if (!sample || t - sample.at > CLOCK_MAX_AGE_MS
+          || clockUncertainty(next, t) <= clockUncertainty(sample, t)
+          // The two cannot both be right (the device clock jumped): trust the newer.
+          || Math.abs(next.offset - sample.offset) > clockUncertainty(next, t) + clockUncertainty(sample, t)) sample = next;
+    }
+    return sample ? Math.round(sample.offset) : null;
+  }
+
+  /** Whether "now" on the server is known well enough for this query. */
+  function clockSafe(q) {
+    if (!sample) return false;
+    if (q.day && q.at) return true; // a fixed moment: the clock plays no part
+    const t = now() + sample.offset, u = clockUncertainty(sample, now());
+    const lo = R.campusTime(new Date(t - u)), hi = R.campusTime(new Date(t + u + sample.rtt));
+    return lo.day === hi.day && (!!q.at || lo.at === hi.at);
   }
 
   // ── The local-answer gate ──────────────────────────────────────────────
-  function localAllowed() {
+  function localAllowed(q = state.target.query, pinned = false) {
     const c = state.confirmed;
     const version = engine.version();
-    return !!c && !c.offline && c.verified && now() - c.acceptedAt < FRESH_MS
-      && !!engine.index() && !!version && version === c.version && version !== blockedVersion
-      && state.offset !== null && online() && !state.offline;
+    return !suspended && !!c && !c.offline && c.verified && now() - c.acceptedAt < FRESH_MS
+      && !!engine.index() && !!version && version === c.version && engine.copy() !== distrusted
+      && online() && !state.offline && (pinned ? !!sample : clockSafe(q));
   }
 
   function serverClock() {
-    const t = R.campusTime(new Date(now() + state.offset));
+    const t = R.campusTime(new Date(now() + sample.offset));
     return { weekday: DAYS.indexOf(t.day), nowMin: toMinutes(t.at) };
   }
 
@@ -164,6 +216,22 @@ export function createStore({ request, engine, now = () => Date.now(), online = 
     return out;
   }
 
+  // Did the server say anything different from the guess on screen? A panel
+  // the server failed to give is not a contradiction; it simply is not shown.
+  function contradicts(guess, server, keys = ANSWERED) {
+    if (!guess) return false;
+    return keys.some(key => {
+      if (key === 'heatmap' && server.heatmap?.failed) return false;
+      return guess[key] !== undefined && !same(guess[key], server[key]);
+    });
+  }
+
+  // Invariant 4: the copy that guessed wrong may not guess again.
+  function distrust() {
+    distrusted = engine.copy();
+    engine.refetch?.();
+  }
+
   function settle(ticket, error) {
     if (!gen.current(ticket) || error.kind === 'cancelled') return;
     const kind = error.kind || (online() ? 'error' : 'offline');
@@ -184,6 +252,7 @@ export function createStore({ request, engine, now = () => Date.now(), online = 
       target.building ? get('/api/heatmap', new URLSearchParams({ building: target.building }))
         .catch(error => { if (error.kind === 'cancelled') throw error; return null; }) : null,
     ]);
+    noteClock([buildings, rooms, roster, info, detail, heatmap]);
     if (![buildings.data, rooms.data, roster.data].every(Array.isArray) || !info.data || typeof info.data !== 'object'
         || (detail && !Array.isArray(detail.data?.classes))) {
       throw failure('error', 'The server sent an unexpected answer. Please retry.');
@@ -196,27 +265,35 @@ export function createStore({ request, engine, now = () => Date.now(), online = 
         throw failure('inconsistent', 'The schedule changed during the update. Retry for a consistent answer.');
       }
     } catch (error) {
-      if (error.kind === 'inconsistent' && !retried && gen.current(ticket)) return run({ force: true, retried: true });
+      // Network-only (invariant 1): the retry never shows a guess.
+      if (error.kind === 'inconsistent' && !retried && gen.current(ticket)) return run({ retried: true });
       throw error;
     }
     if (meta.offline && (!meta.verified || roster.data.some(r => typeof r.matches_requested_window !== 'boolean'))) {
       throw failure('offline', 'The saved copy uses an older format. Reconnect and retry to check availability.');
     }
+    const heatOk = heatmap && heatmap.data && (!meta.version || heatmap.version === meta.version);
     const server = {
       query: q, version: meta.version, context: meta.context, fetchedAt: meta.fetchedAt,
       offline: meta.offline, verified: meta.verified, acceptedAt: now(), local: false,
       buildings: buildings.data, rooms: rooms.data, roster: roster.data, info: info.data,
       detail: target.room ? { ...target.room, data: detail ? detail.data : null } : null,
-      heatmap: target.building ? { building: target.building, version: meta.version,
-        data: heatmap && (!meta.version || heatmap.version === meta.version) ? heatmap.data : null } : null,
+      heatmap: target.building ? (heatOk ? { building: target.building, version: meta.version, data: heatmap.data }
+        : { building: target.building, version: meta.version, data: null, failed: true }) : null,
     };
-    const offset = noteClock([buildings, rooms, roster, info, detail, heatmap]);
     gen.commit(ticket, () => {
-      const confirmed = share(server, state.provisional, state.confirmed);
-      if (server.version === blockedVersion) blockedVersion = null;
-      set({ confirmed, provisional: null, busy: false, offset, error: '',
-        phase: server.offline ? 'offline' : !server.verified ? 'unverified' : server.roster.length ? 'success' : 'empty' });
-      if (!server.offline && server.verified) engine.want(server.version);
+      const guess = state.provisional;
+      const contradicted = contradicts(guess, server);
+      if (contradicted) distrust();
+      const live = !server.offline && server.verified;
+      set({ confirmed: share(server, guess, state.confirmed), provisional: null, busy: false, offset: sample ? Math.round(sample.offset) : null, error: '',
+        phase: server.offline ? 'offline' : !server.verified ? 'unverified' : server.roster.length ? 'success' : 'empty' },
+      { agreed: !contradicted });
+      if (live && !contradicted) suspended = false;
+      if (live) {
+        if (distrusted !== null && engine.copy() === distrusted && engine.version() === server.version) engine.refetch?.();
+        else engine.want(server.version);
+      }
     });
   }
 
@@ -230,13 +307,14 @@ export function createStore({ request, engine, now = () => Date.now(), online = 
       needHeat ? get('/api/heatmap', new URLSearchParams({ building: target.building }))
         .catch(error => { if (error.kind === 'cancelled') throw error; return { failed: true }; }) : null,
     ]);
+    noteClock([detail, heatmap]);
     const mismatch = () => {
       // The server's schedule is not the one on screen: neither the local
       // answer nor the engine copy behind it may stand.
-      blockedVersion = engine.version();
       if (!gen.current(ticket)) return undefined;
+      if (state.provisional) distrust();
       set({ provisional: null });
-      return run({ force: true });
+      return run();
     };
     if (detail) {
       // A 404 carries no version we can read; let a full refresh decide.
@@ -246,18 +324,22 @@ export function createStore({ request, engine, now = () => Date.now(), online = 
           || meta.context.at !== c.context.at || !Array.isArray(detail.data?.classes)) return mismatch();
     }
     if (heatmap && !heatmap.failed && (heatmap.cache === 'offline' || heatmap.version !== c.version)) return mismatch();
-    const offset = noteClock([detail, heatmap]);
     gen.commit(ticket, () => {
       const server = {
         ...c,
         detail: needDetail ? { ...target.room, data: detail.data } : c.detail,
-        heatmap: needHeat ? { building: target.building, version: c.version, data: heatmap.failed ? null : heatmap.data } : c.heatmap,
+        heatmap: needHeat ? (heatmap.failed ? { building: target.building, version: c.version, data: null, failed: true }
+          : { building: target.building, version: c.version, data: heatmap.data }) : c.heatmap,
       };
-      set({ confirmed: share(server, state.provisional, c), provisional: null, busy: false, offset });
+      const guess = state.provisional;
+      const contradicted = contradicts(guess, server, ['detail', 'heatmap']);
+      if (contradicted) distrust();
+      set({ confirmed: share(server, guess, c), provisional: null, busy: false, offset: sample ? Math.round(sample.offset) : null },
+        { agreed: !contradicted });
     });
   }
 
-  function run({ force = false, retried = false } = {}) {
+  function run({ interactive = false, partialOk = interactive, retried = false } = {}) {
     const target = state.target;
     const ticket = gen.begin(canonical([queryKey(target.query), target.room, target.building]));
     const requested = state.requested + 1;
@@ -270,15 +352,15 @@ export function createStore({ request, engine, now = () => Date.now(), online = 
     }
     const c = state.confirmed;
     const fresh = !!c && !c.offline && c.verified && now() - c.acceptedAt < FRESH_MS;
-    const partial = !force && fresh && HEALTHY.has(state.phase) && queryKey(c.query) === queryKey(target.query);
+    const partial = partialOk && fresh && HEALTHY.has(state.phase) && queryKey(c.query) === queryKey(target.query);
     const needDetail = !!target.room && !roomMatches(c?.detail, target.room);
-    const needHeat = !!target.building && !(c?.heatmap && c.heatmap.building === target.building && c.heatmap.version === c.version);
+    const needHeat = !!target.building && !heatReady(c, target.building);
     if (partial && !needDetail && !needHeat) {
       set({ provisional: null, busy: false, requested });
       return Promise.resolve();
     }
     let provisional = null;
-    if (localAllowed()) {
+    if (interactive && localAllowed(target.query, partial)) {
       try { provisional = partial ? localPartial(c, target, needDetail, needHeat) : localFull(c, target); }
       catch { provisional = null; }
     }
@@ -292,19 +374,23 @@ export function createStore({ request, engine, now = () => Date.now(), online = 
   return {
     get state() { return state; },
     subscribe(fn) { listeners.add(fn); fn(state); return () => listeners.delete(fn); },
-    /** Change what the screen is about; only the fields given change. */
-    setTarget(patch, options) {
+    /** A user interaction: change what the screen is about (only the fields given). */
+    setTarget(patch) {
       set({ target: { ...state.target, ...patch } });
-      return run(options);
+      return run({ interactive: true });
     },
-    refresh() { return run({ force: true }); },
+    /** Refresh, Retry, the timer, a visibility change: always network-only. */
+    refresh() { return run(); },
     goOffline() {
-      set({ offline: true, provisional: null, phase: TERMINAL.has(state.phase) ? state.phase : 'offline' });
+      gen.begin('offline'); // invariant 2: nothing in flight may land now
+      set({ offline: true, provisional: null, busy: false, phase: TERMINAL.has(state.phase) ? state.phase : 'offline' });
     },
     goOnline() {
       set({ offline: false });
-      return TERMINAL.has(state.phase) ? Promise.resolve() : run({ force: true });
+      return TERMINAL.has(state.phase) ? Promise.resolve() : run();
     },
     localAllowed,
+    /** For tests and diagnostics. */
+    get suspended() { return suspended; },
   };
 }

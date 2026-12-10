@@ -1,6 +1,6 @@
 import { Engine } from '../src/lib/shared.js';
 
-export const NOW = Date.parse('2026-10-05T17:00:00.000Z'); // Monday 13:00 Eastern
+export const NOW = Date.parse('2026-10-05T17:00:20.000Z'); // Monday 13:00:20 Eastern, clear of a minute boundary
 const hm = text => Number(text.slice(0, 2)) * 60 + Number(text.slice(3));
 
 /** A /api/schedule-data payload from a compact room list. */
@@ -62,7 +62,7 @@ export function fakeServer(initial, { now = () => NOW, serverNow = () => NOW } =
     }
     if (signal?.aborted) throw cancelled();
     const data = server.data;
-    const base = { cache: 'network', fetchedAt: new Date(now()).toISOString(), serverTime: sNow(), receivedAt: now(), version: data.version, filename: '' };
+    const base = { cache: 'network', fetchedAt: new Date(now()).toISOString(), serverTime: sNow(), sentAt: server.sentAt ?? now(), receivedAt: now(), version: data.version, filename: '' };
     let packet;
     if (u.pathname === '/api/schedule-info') {
       packet = { ...base, data: { schedule_version: data.version, semester: 'Fall 2026', status: 'current', has_classes_today: true }, context: null };
@@ -87,12 +87,16 @@ export function fakeServer(initial, { now = () => NOW, serverNow = () => NOW } =
 export function engineFor(data) {
   let index = data ? Engine.build(data) : null;
   let version = data ? data.version : null;
+  let copy = data ? 1 : 0;
   return {
     wanted: [],
+    refetches: 0,
     index: () => index,
     version: () => version,
+    copy: () => copy,
     want(v) { this.wanted.push(v); },
-    swap(next) { index = next ? Engine.build(next) : null; version = next ? next.version : null; },
+    refetch() { this.refetches += 1; },
+    swap(next) { index = next ? Engine.build(next) : null; version = next ? next.version : null; copy += 1; },
   };
 }
 

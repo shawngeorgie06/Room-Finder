@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { createStore, visible, canonical, FRESH_MS } from '../src/lib/store.js';
+import { createStore, visible, canonical, FRESH_MS, CLOCK_MAX_AGE_MS } from '../src/lib/store.js';
 import { BASE_ROOMS, NOW, dataset, deferred, engineFor, fakeServer, tick } from './helpers.js';
 
 const LIVE = Object.freeze({ day: '', at: '', for: 0, until: '', building: '' });
@@ -373,5 +373,275 @@ describe('engine source', async () => {
     await tick();
     expect(source.version()).toBe('v2');
     expect(source.index().rooms).toHaveLength(3);
+  });
+});
+
+// ── Review round: refreshes are network-only, and rollback suspends guessing ──
+const ROOM = { building: 'CKB', room: '217' };
+const OCCUPIED_217 = () => dataset('v1', BASE_ROOMS.map(r => (r.room === '217'
+  ? { ...r, classes: [{ days: [0], start: '12:00', end: '15:00' }] } : r)));
+const failWith = (kind, status) => Object.assign(new Error(kind), { kind, status });
+
+describe('only a direct interaction answers locally', () => {
+  it('a refresh during a held room confirmation never re-guesses from the old engine', async () => {
+    await loaded();
+    const hold = deferred();
+    server.hooks.before = u => (u.pathname === '/api/room/schedule' && u.searchParams.get('at') === '13:00' ? hold.promise : null);
+    store.setTarget({ room: ROOM });
+    expect(visible(store.state).detail.data.occupied_now).toBe(false); // the guess
+    // An upload makes the room occupied; then the page becomes visible again.
+    server.data = OCCUPIED_217();
+    const refreshHold = deferred();
+    server.hooks.before = u => (u.pathname === '/api/room/schedule' && !u.searchParams.get('at') ? refreshHold.promise : null);
+    const refresh = store.refresh();
+    expect(store.state.provisional).toBeNull();
+    expect(visible(store.state).detail).toBeNull(); // nothing for this room until the server says
+    refreshHold.resolve();
+    await refresh;
+    hold.resolve();
+    await tick();
+    expect(store.state.provisional).toBeNull();
+    expect(visible(store.state).detail.data.occupied_now).toBe(true);
+  });
+
+  it('reconnecting is network-only too', async () => {
+    await loaded();
+    const hold = deferred();
+    server.hooks.before = () => hold.promise;
+    store.setTarget({ query: PREVIEW });
+    expect(store.state.provisional).not.toBeNull();
+    online = false; store.goOffline();
+    online = true;
+    const back = store.goOnline();
+    expect(store.state.provisional).toBeNull();
+    hold.resolve();
+    await back;
+    expect(store.state.provisional).toBeNull();
+    expect(store.state.confirmed.query).toEqual(PREVIEW);
+  });
+
+  it('a coherence retry never shows a guess, even with mixed versions on a delayed retry', async () => {
+    await loaded();
+    const rosterCalls = () => server.calls.filter(u => u.pathname === '/api/rooms/all').length;
+    const base = rosterCalls();
+    let attempt = 0;
+    const retryHold = deferred();
+    server.hooks.after = (u, packet) => (u.pathname === '/api/rooms/all' && attempt++ === 0 ? { ...packet, version: 'other' } : packet);
+    server.hooks.before = u => (u.pathname === '/api/rooms/all' && attempt === 1 ? retryHold.promise : null);
+    const pending = store.setTarget({ query: PREVIEW });
+    expect(store.state.provisional).not.toBeNull(); // the user's own guess, at first
+    await tick(); await tick();
+    expect(rosterCalls() - base).toBe(2);
+    expect(store.state.provisional).toBeNull(); // the retry is under way, network-only
+    expect(visible(store.state).query).toEqual(LIVE);
+    retryHold.resolve();
+    await pending;
+    await tick();
+    expect(store.state.provisional).toBeNull();
+    expect(store.state.confirmed.query).toEqual(PREVIEW);
+  });
+
+  it('a window that expires during a coherence retry ends without a guess', async () => {
+    await loaded();
+    let attempt = 0;
+    server.hooks.after = (u, packet) => (u.pathname === '/api/rooms/all' && attempt++ === 0 ? { ...packet, version: 'other' } : packet);
+    const pending = store.setTarget({ query: { ...LIVE, until: '14:00' } });
+    expect(store.state.provisional).not.toBeNull();
+    server.fixedServerNow = NOW + 3 * 3600_000; // by the retry, 14:00 has passed on the server
+    const seen = [];
+    const off = store.subscribe(s => seen.push(s.provisional));
+    await pending;
+    await tick(); await tick();
+    off();
+    expect(seen.slice(1).every(p => p === null)).toBe(true);
+    expect(store.state.phase).toBe('window-ended');
+  });
+});
+
+describe('a guess taken back suspends local answers', () => {
+  it('after a failed confirmation, until a live full commit', async () => {
+    await loaded();
+    server.hooks.before = u => { if (u.pathname === '/api/room/schedule') throw failWith('error', 503); };
+    await store.setTarget({ room: ROOM });
+    expect(store.suspended).toBe(true);
+    server.hooks.before = null;
+    store.setTarget({ room: { building: 'CKB', room: 'G-08' } });
+    expect(store.state.provisional).toBeNull();
+    await store.refresh();
+    expect(store.suspended).toBe(false);
+    store.setTarget({ room: { building: 'CAB', room: '2020' } });
+    expect(store.state.provisional).not.toBeNull();
+  });
+
+  it('a same-version room disagreement distrusts the engine copy until a fresh one arrives', async () => {
+    await loaded();
+    server.data = OCCUPIED_217(); // same version label, different answer
+    const pending = store.setTarget({ room: ROOM });
+    expect(store.state.provisional.detail.data.occupied_now).toBe(false);
+    await pending;
+    expect(store.state.provisional).toBeNull();
+    expect(store.state.confirmed.detail.data.occupied_now).toBe(true);
+    expect(engine.refetches).toBe(1);
+    await store.refresh();
+    expect(store.suspended).toBe(false);
+    expect(store.localAllowed()).toBe(false); // same copy: still distrusted
+    store.setTarget({ room: { building: 'FMH', room: '101' } });
+    expect(store.state.provisional).toBeNull();
+    engine.swap(server.data); // a fresh copy of the same version
+    expect(store.localAllowed()).toBe(true);
+  });
+
+  it('a filter answer the server contradicts suspends until the next live commit', async () => {
+    await loaded();
+    server.data = dataset('v1', BASE_ROOMS.map(r => r.room === '2020'
+      ? { ...r, classes: [{ days: [0], start: '14:00', end: '16:00' }] } : r));
+    await store.setTarget({ query: PREVIEW });
+    expect(store.suspended).toBe(true);
+    engine.swap(server.data);
+    store.setTarget({ query: { ...PREVIEW, at: '16:30' } });
+    expect(store.state.provisional).toBeNull(); // the contradicting commit does not lift it
+    await tick(); await tick();
+    expect(store.suspended).toBe(false);
+  });
+});
+
+describe('going offline is final for requests in flight', () => {
+  it('a late successful answer after `offline` never restores success', async () => {
+    await loaded();
+    const hold = deferred();
+    server.hooks.before = () => hold.promise;
+    const before = store.state.confirmed;
+    const pending = store.setTarget({ query: PREVIEW });
+    store.goOffline(); // navigator.onLine still says true: the requests can succeed
+    expect(store.state.phase).toBe('offline');
+    hold.resolve();
+    await pending;
+    await tick();
+    expect(store.state.phase).toBe('offline');
+    expect(store.state.provisional).toBeNull();
+    expect(store.state.confirmed).toBe(before);
+  });
+});
+
+describe('a failed heatmap is asked for again', () => {
+  it('reopening a building after a 503 requests its heatmap again', async () => {
+    await loaded();
+    server.hooks.before = u => { if (u.pathname === '/api/heatmap') throw failWith('error', 503); };
+    await store.setTarget({ building: 'CKB' });
+    expect(store.state.confirmed.heatmap).toMatchObject({ building: 'CKB', data: null, failed: true });
+    await store.setTarget({ building: '' });
+    server.hooks.before = null;
+    const before = server.calls.length;
+    await store.setTarget({ building: 'CKB' });
+    expect(server.calls.slice(before).map(u => u.pathname)).toContain('/api/heatmap');
+    expect(store.state.confirmed.heatmap.data.total_rooms).toBe(2);
+  });
+
+  it('and so does a refresh with the building open', async () => {
+    await loaded();
+    server.hooks.before = u => { if (u.pathname === '/api/heatmap') throw failWith('error', 503); };
+    await store.setTarget({ building: 'CKB' });
+    server.hooks.before = null;
+    await store.refresh();
+    expect(store.state.confirmed.heatmap.data.total_rooms).toBe(2);
+  });
+});
+
+describe('the server clock', () => {
+  const T1430 = Date.parse('2026-10-05T18:30:00.000Z'); // CKB 217's class starts at 14:30 Eastern
+
+  it('keeps the best sample: a slow late answer does not skew "now" across a class boundary', async () => {
+    clock = T1430 - 5 * 60_000; // 14:25, a quick exchange: offset 0 ± 0.5 s
+    await loaded();
+    expect(store.state.offset).toBe(0);
+    // A refresh sent at 2:29:56 and stamped 3 s before 2:30 arrives at 2:30:02.
+    server.hooks.after = (u, packet) => ({ ...packet, serverTime: T1430 - 3000, sentAt: T1430 - 4000, receivedAt: T1430 + 2000 });
+    clock = T1430 + 2000;
+    await store.refresh();
+    server.hooks.after = null;
+    expect(store.state.offset).toBe(0); // the slow sample (± 3.5 s) lost to the quick one
+    clock = T1430 + 3000; // 2:30:03 on both clocks; "latest arrival wins" would say 2:29:58
+    store.setTarget({ query: { ...LIVE, for: 30 } });
+    const local = store.state.provisional;
+    expect(local.context.at).toBe('14:30');
+    expect(local.roster.find(r => r.room === '217').empty).toBe(false);
+  });
+
+  it('refuses a live local answer when the doubt about "now" spans a minute boundary', async () => {
+    // Only a slow sample: offset ± 2.5 s.
+    clock = T1430 - 30_000;
+    server.hooks.after = (u, packet) => ({ ...packet, sentAt: clock - 4000 });
+    await loaded();
+    clock = T1430 - 1000; // 2:29:59 ± 2.5 s
+    store.setTarget({ query: { ...LIVE, for: 30 } });
+    expect(store.state.provisional).toBeNull();
+    // A fixed day and time does not depend on the clock at all.
+    store.setTarget({ query: PREVIEW });
+    expect(store.state.provisional).not.toBeNull();
+  });
+
+  it('refuses a live answer exactly on a minute boundary, even with a perfect sample', async () => {
+    clock = NOW - 20_000; // 13:00:00.000
+    await loaded();
+    store.setTarget({ query: { ...LIVE, for: 30 } });
+    expect(store.state.provisional).toBeNull();
+  });
+
+  it('replaces an old sample as it ages, and one the device clock contradicts', async () => {
+    await loaded();
+    clock = NOW + CLOCK_MAX_AGE_MS + 1;
+    server.hooks.after = (u, packet) => ({ ...packet, sentAt: clock - 3000, serverTime: clock + 7000 });
+    await store.refresh();
+    expect(store.state.offset).toBe(8500); // the old precise sample expired
+    server.hooks.after = (u, packet) => ({ ...packet, serverTime: clock - 60_000 });
+    clock += 1000;
+    await store.refresh();
+    expect(store.state.offset).toBe(-60_000); // inconsistent with the best: the newer wins
+  });
+});
+
+describe('supersession, while the replacement is in flight', () => {
+  it('shows only the newest guess while it is pending, and the late older answer never lands', async () => {
+    await loaded();
+    const first = deferred(), second = deferred();
+    server.hooks.before = u => (u.searchParams.get('at') === '15:00' ? first.promise : u.searchParams.get('at') === '09:30' ? second.promise : null);
+    const older = store.setTarget({ query: PREVIEW });
+    const newer = store.setTarget({ query: { ...PREVIEW, at: '09:30' } });
+    const seen = [];
+    const off = store.subscribe(s => seen.push(visible(s).query.at));
+    first.resolve();
+    await older; await tick();
+    expect(visible(store.state).query.at).toBe('09:30');
+    expect(store.state.provisional.query.at).toBe('09:30');
+    second.resolve();
+    await newer;
+    off();
+    expect(seen.every(at => at === '09:30')).toBe(true);
+    expect(store.state.confirmed.query.at).toBe('09:30');
+  });
+});
+
+describe('engine source: a fresh copy', async () => {
+  const { createEngineSource } = await import('../src/lib/engine-source.js');
+  it('refetch downloads the same version again without revalidating, as a new copy', async () => {
+    const requests = [];
+    const body = dataset('v1', BASE_ROOMS);
+    const fetchImpl = async (url, init) => {
+      requests.push(init.headers['If-None-Match'] || null);
+      if (init.headers['If-None-Match']) return new Response(null, { status: 304 });
+      return new Response(JSON.stringify(body), { headers: { ETag: '"v1"' } });
+    };
+    let t = 0;
+    const source = createEngineSource({ fetchImpl, now: () => t, defer: fn => fn() });
+    source.want('v1');
+    await tick();
+    const first = source.copy();
+    source.refetch();
+    await tick(); await tick();
+    expect(requests).toEqual([null, null]);
+    expect(source.copy()).toBe(first + 1);
+    source.refetch(); // rate-limited
+    await tick();
+    expect(requests).toHaveLength(2);
   });
 });
