@@ -75,4 +75,9 @@ async function tapRoom(page, building, room) {
   await expect(roomSheet(page)).toBeVisible();
 }
 
-module.exports = { FETCHED, rooms, detail, contract, headersFor, status, list, roomRow, roomSheet, buildingPanel, filterSheet, finder, ready, tapRoom };
+// Sheets slide in; geometry checks must wait for their transitions to finish.
+async function settled(locator) {
+  await locator.evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished.catch(() => {}))));
+}
+
+module.exports = { settled, FETCHED, rooms, detail, contract, headersFor, status, list, roomRow, roomSheet, buildingPanel, filterSheet, finder, ready, tapRoom };

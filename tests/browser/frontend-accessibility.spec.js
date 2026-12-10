@@ -1,5 +1,5 @@
 const { test, expect } = require('./fixtures');
-const { contract, status, list, roomRow, roomSheet, buildingPanel, filterSheet, finder, ready, tapRoom } = require('./helpers');
+const { settled, contract, status, list, roomRow, roomSheet, buildingPanel, filterSheet, finder, ready, tapRoom } = require('./helpers');
 
 const contains = (page, locator) => locator.evaluate(el => el.contains(document.activeElement));
 const filtersButton = page => page.getByRole('button', { name: 'Filters', exact: true });
@@ -204,6 +204,7 @@ test('phone filter sheet: 44px targets, focus in, Apply, Reset and Escape, focus
   await trigger.click();
   const sheet = filterSheet(page);
   await expect(sheet).toHaveAttribute('aria-modal', 'true');
+  await settled(sheet);
   expect(await contains(page, sheet)).toBe(true);
   await expect(page.locator('main')).toHaveAttribute('inert', '');
   for (const name of ['Apply', 'Reset', 'Cancel']) {
@@ -250,16 +251,17 @@ test('phone room sheet: one-line title, 44px tools in a row, the answer before t
   expect(order[0]).toBeLessThan(order[1]);
   expect(order[1]).toBeLessThan(order[2]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  // The sheet slides up; measure where it settles, not mid-animation.
-  await expect.poll(async () => { const b = await sheet.boundingBox(); return b.y + b.height; }).toBeLessThanOrEqual(844 + 1);
-  expect(Math.round((await sheet.boundingBox()).width)).toBe(390);
+  await settled(sheet);
+  const box = await sheet.boundingBox();
+  expect(box.y + box.height).toBeLessThanOrEqual(844 + 1);
+  expect(Math.round(box.width)).toBe(390);
 });
 
 test('desktop room sheet is a side panel, not full width', async ({ page, appURL }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await ready(page, appURL);
   await tapRoom(page, 'CKB', '217');
-  await page.waitForTimeout(300);
+  await settled(roomSheet(page));
   const box = await roomSheet(page).boundingBox();
   expect(box.width).toBeLessThanOrEqual(480);
   expect(box.width).toBeGreaterThan(360);
