@@ -1,7 +1,7 @@
 // Opening a panel asks the server for it, a 404 is part of a coherent
 // snapshot, and a building panel counts "free" one way. Real Flask fixture.
 const { test, expect } = require('./fixtures');
-const { status, roomSheet, buildingPanel, list, roomRow } = require('./helpers');
+const { status, roomSheet, buildingPanel, list, roomRow, settled } = require('./helpers');
 
 const HEADER = 'Term,Course,Title,Days,Times,Location,Max,Instructor,Delivery Mode\n';
 
@@ -37,6 +37,34 @@ test('reopening a building asks the server, and a newer schedule replaces the ke
   await expect(tile).toContainText('In use');
   await expect(tile).not.toContainText('Until 2:30');
   await expect(status(page)).toHaveAttribute('data-state', 'success');
+});
+
+test('reopening a building removed by an upload asks for its current availability, and its rows go', async ({ page, appURL, request, server }) => {
+  const rosterCalls = [];
+  page.on('request', r => { if (new URL(r.url()).pathname === '/api/rooms/all') rosterCalls.push(r); });
+  await page.goto(appURL + '?view=dashboard');
+  await expect(status(page)).toHaveAttribute('data-state', 'success');
+  const open = () => page.getByRole('button', { name: /^Central King Building/ }).click();
+  const panel = buildingPanel(page);
+  await open();
+  const tile = panel.locator('button[data-room="217"]');
+  await expect(tile).toContainText('Until 2:30');
+  await expect(panel.locator('.stats')).toContainText('2 free');
+  await page.keyboard.press('Escape');
+  await expect(panel).toBeHidden();
+  // A replacement schedule with only FMH, before the periodic refresh.
+  await upload(request, server,
+    '202690,TEST 103,Synthetic occupied class,M,12:30 PM - 2:00 PM,FMH 101,45,Test Instructor,Face-to-Face\n');
+  const before = rosterCalls.length;
+  const heat = page.waitForResponse(r => new URL(r.url()).pathname === '/api/heatmap');
+  await open();
+  expect((await heat).status()).toBe(404);
+  await expect.poll(() => rosterCalls.length).toBeGreaterThan(before); // like master: the open asks for the roster
+  await expect(status(page)).toHaveAttribute('data-state', 'success');
+  await expect(tile).toHaveCount(0);
+  await expect(panel.locator('.stats')).not.toContainText('2 free');
+  await expect(panel).not.toContainText('Until 2:30');
+  await expect(panel.locator('#building-heatmap')).toContainText('Weekly schedule unavailable');
 });
 
 test('a 404 for a room from the old schedule is not committed beside rows from the new one', async ({ page, appURL, request, server }) => {
@@ -85,6 +113,13 @@ test.describe('a building panel with a time window', () => {
     const tile = panel.locator('button[data-room="217"]');
     await expect(tile).not.toHaveClass(/\bfree\b|\bsoon\b/);
     await expect(tile).toHaveAccessibleName(/Not free for your whole window/);
+    // Said on the tile too, not only to assistive technology, and it fits at 390 px.
+    await expect(tile.locator('.tile-note')).toHaveText('Not whole window');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await settled(panel);
+    const fits = await tile.evaluate(el => [...el.querySelectorAll('span')].every(s => s.scrollWidth <= s.clientWidth + 1)
+      && el.scrollWidth <= el.clientWidth + 1);
+    expect(fits).toBe(true);
     // "In use" is about the start of the window, and says so.
     await expect(stats).toContainText('0 in use at 11:00 AM');
   });

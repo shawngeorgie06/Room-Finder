@@ -4,6 +4,16 @@
 const { test, expect } = require('./fixtures');
 const { status, list, roomRow, roomSheet, buildingPanel, filterSheet, settled } = require('./helpers');
 
+// A panel opening asks for the live minute, so a live local answer needs "now"
+// clear of a minute boundary (store invariant 5): 1:00:20 PM, not 1:00:00.
+test.use({ fixtureNow: '2026-10-05T17:00:20.000Z' });
+
+/** Matches only the first request for a path: a panel opening's own batch, not a later refresh. */
+function firstOf(path) {
+  let taken = false;
+  return url => (url.pathname === path && !taken ? (taken = true) : false);
+}
+
 function gate() {
   let open;
   const opened = new Promise(resolve => { open = resolve; });
@@ -57,7 +67,7 @@ test('a room opens instantly from the local copy, scrolled to now, and agreement
   await expect(sheet.locator('#room-status')).toContainText('Free until 2:30');
   await expect(sheet.locator('[data-now-marker]')).toHaveText('Now · 1:00 PM');
   await expect.poll(() => seen.length).toBe(1);
-  expect(seen[0].searchParams.get('at')).toBe('13:00');
+  expect(seen[0].searchParams.get('at')).toBeNull(); // the live minute, with the roster in the same batch
   const mutations = await countMutations(sheet);
   const confirmed = page.waitForResponse(r => new URL(r.url()).pathname === '/api/room/schedule');
   release();
@@ -118,10 +128,11 @@ test('a newer refresh supersedes a pending confirmation, shows no guess while in
   await localReady(page, appURL);
   const g = gate();
   const late = [];
-  // Only the pinned (partial) room confirmation is held, and it would lie if it ever landed.
+  // Only the opening's room confirmation is held, and it would lie if it ever landed.
+  const first = firstOf('/api/room/schedule');
   await page.route('**/api/room/schedule*', async route => {
     const url = new URL(route.request().url());
-    if (url.searchParams.get('at') !== '13:00') return route.fallback();
+    if (!first(url)) return route.fallback();
     late.push(url);
     await g.opened;
     try {
@@ -153,7 +164,7 @@ test('a newer refresh supersedes a pending confirmation, shows no guess while in
 
 test('a visibility refresh during a held room confirmation never re-guesses from the old engine', async ({ page, appURL, request, server }) => {
   await localReady(page, appURL);
-  const { release } = await hold(page, url => url.pathname === '/api/room/schedule' && url.searchParams.get('at') === '13:00');
+  const { release } = await hold(page, firstOf('/api/room/schedule'));
   const sheet = roomSheet(page);
   await roomRow(page, 'CKB', '217').click();
   await expect(sheet.locator('#room-status')).toContainText('Free until 2:30');
@@ -224,7 +235,7 @@ test('a room removed by an upload is reported once the server is asked', async (
   });
   expect(upload.status()).toBe(200);
   // The page still has the old schedule and answers from it at first.
-  const { release } = await hold(page, url => url.pathname === '/api/room/schedule' && url.searchParams.get('at') === '13:00');
+  const { release } = await hold(page, firstOf('/api/room/schedule'));
   await roomRow(page, 'CKB', '217').click();
   const sheet = roomSheet(page);
   await expect(sheet.locator('#room-status')).toContainText('Free until 2:30');
@@ -237,6 +248,12 @@ test('a room removed by an upload is reported once the server is asked', async (
   // The contradicted engine copy is fetched again, and later local answers come from the new schedule.
   await expect.poll(() => copies.length).toBeGreaterThanOrEqual(2);
   await page.waitForTimeout(100);
+  // The opening's commit contradicted the guess, so local answers wait for the
+  // next live commit that did not (store invariant 3): the periodic refresh.
+  const refreshed = page.waitForResponse(r => new URL(r.url()).pathname === '/api/rooms/all');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await refreshed;
+  await expect(status(page)).toHaveAttribute('data-state', 'success');
   const { seen, release: release2 } = await hold(page, url => url.searchParams.get('at') === '15:00');
   await setFrom(page, '15:00');
   await expect(roomRow(page, 'CKB', '999')).toBeVisible();
@@ -263,7 +280,9 @@ test('a heatmap from another schedule version is never shown', async ({ page, ap
   g.open();
   await expect(panel.locator('#building-heatmap')).toContainText('Weekly schedule unavailable');
   await expect(panel.locator('.heat-cell')).toHaveCount(0);
-  await expect.poll(() => rosterCalls.length).toBeGreaterThanOrEqual(1); // a full, coherent refresh
+  // The heatmap is checked with the rows it was asked with: retried once, then reported.
+  await expect.poll(() => rosterCalls.length).toBe(2);
+  await expect(status(page)).toHaveAttribute('data-state', 'inconsistent');
   await expect(panel).toContainText('217');
 });
 
@@ -289,7 +308,7 @@ test('reopening a room asks the server again, and a newer schedule replaces the 
   const before = detailCalls.length;
   await roomRow(page, 'CKB', '217').click();
   await expect.poll(() => detailCalls.length).toBeGreaterThan(before);
-  expect(detailCalls[before].searchParams.get('at')).toBe('13:00');
+  expect(detailCalls[before].searchParams.get('at')).toBeNull(); // the live minute
   await expect(sheet.locator('#room-status')).toContainText('In use until 3:00');
   await expect(sheet.locator('#room-status')).not.toContainText('Free until');
   await expect(status(page)).toHaveAttribute('data-state', 'success');

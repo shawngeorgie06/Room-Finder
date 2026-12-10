@@ -42,13 +42,20 @@
  *  8. Engine errors (a 4xx-shaped answer such as an ended window) never become
  *     a local answer: when unsure, the server decides.
  *  9. Opening any panel (a room's detail, a building's heatmap: every entry in
- *     OPENERS) always asks the server for that panel's data at the minute on
- *     screen. Panel data kept from an earlier open is never shown as confirmed
- *     for the new one; only a local answer may show meanwhile (invariant 1).
- *     The answer is checked against the snapshot on screen (version and
- *     context), so it also re-confirms the rows the panel shares with it.
- * 10. Every packet of a batch, a 404 included, takes part in its coherence
- *     check: a 404 carries the version and context it was answered from.
+ *     OPENERS) asks the server for the screen's current availability, like a
+ *     refresh: one full batch (buildings, rooms, roster, info and the open
+ *     panels) at the live minute, or at the previewed minute. A panel never
+ *     re-checks only itself against the snapshot on screen: a weekly heatmap
+ *     or a pinned room confirms neither the live minute nor the rows the
+ *     panel shows. Panel data kept from an earlier open is never shown as
+ *     confirmed for the new one; only a local answer may show meanwhile
+ *     (invariant 1).
+ * 10. Every packet of a batch takes part in its coherence check, an HTTP error
+ *     included: an error carries the version (and context) it was answered
+ *     from, which is compared before the error is read. A 404 room or heatmap
+ *     of the batch's version is an answer ("not in this schedule"); any other
+ *     error of that version is a failure; an error of another version is an
+ *     incoherent batch, retried once.
  *
  * A guessed panel the server then failed to give (a failed heatmap) left the
  * screen without agreement: invariant 3 applies, though not invariant 4.
@@ -190,12 +197,12 @@ export function createStore({ request, engine, now = () => Date.now(),
   }
 
   // ── The local-answer gate ──────────────────────────────────────────────
-  function localAllowed(q = state.target.query, pinned = false) {
+  function localAllowed(q = state.target.query) {
     const c = state.confirmed;
     const version = engine.version();
     return !suspended && fresh(c)
       && !!engine.index() && !!version && version === c.version && engine.copy() !== distrusted
-      && online() && !state.offline && (pinned ? usableSample() : clockSafe(q));
+      && online() && !state.offline && clockSafe(q);
   }
 
   function serverClock() {
@@ -221,13 +228,6 @@ export function createStore({ request, engine, now = () => Date.now(),
     return params;
   }
 
-  function pinnedParams(c) {
-    const params = R.queryParams(c.query);
-    params.set('day', c.context.day);
-    params.set('at', c.context.at);
-    return params;
-  }
-
   function localFull(c, target) {
     const clock = serverClock(), version = engine.version();
     const params = R.queryParams(target.query), filtered = R.queryParams(target.query, true);
@@ -242,17 +242,6 @@ export function createStore({ request, engine, now = () => Date.now(),
         data: orMissing(() => ask('/api/room/schedule', detailParams(params, target.room), clock).data) } : null,
       heatmap: target.building ? { building: target.building, version,
         data: orMissing(() => ask('/api/heatmap', new URLSearchParams({ building: target.building }), clock).data) } : null,
-    };
-  }
-
-  function localPartial(c, target, needDetail, needHeat) {
-    const clock = serverClock();
-    return {
-      ...c, local: true,
-      detail: needDetail ? { ...target.room,
-        data: orMissing(() => ask('/api/room/schedule', detailParams(pinnedParams(c), target.room), clock).data) } : c.detail,
-      heatmap: needHeat ? { building: target.building, version: c.version,
-        data: orMissing(() => ask('/api/heatmap', new URLSearchParams({ building: target.building }), clock).data) } : c.heatmap,
     };
   }
 
@@ -288,12 +277,14 @@ export function createStore({ request, engine, now = () => Date.now(),
     engine.refetch?.();
   }
 
-  // A 404 for a room is an answer ("not in this schedule"), read with the
-  // headers it came with (invariant 10). Anything else stays an error.
-  function missingRoom(error) {
-    if (error.status !== 404) throw error;
-    return { ...error.packet, data: null, missing: true };
-  }
+  // Invariant 10: an HTTP error keeps the headers it came with, so its version
+  // is checked with the rest of the batch before the error itself is read.
+  // Only a failure without an answer from the server (a timeout, no network)
+  // has no version; a cancellation always propagates.
+  const settled = promise => promise.then(packet => packet, error => {
+    if (error.kind === 'cancelled') throw error;
+    return { ...(error.packet || {}), error };
+  });
 
   function settle(ticket, error) {
     if (!gen.current(ticket) || error.kind === 'cancelled') return;
@@ -305,42 +296,53 @@ export function createStore({ request, engine, now = () => Date.now(),
   async function confirmFull(ticket, target, retried) {
     const q = target.query;
     const params = R.queryParams(q), filtered = R.queryParams(q, true);
-    const get = (path, qs) => request(path + (qs.toString() ? `?${qs}` : ''), { signal: ticket.signal });
+    const get = (path, qs) => settled(request(path + (qs.toString() ? `?${qs}` : ''), { signal: ticket.signal }));
     const [buildings, rooms, roster, info, detail, heatmap] = await Promise.all([
       get('/api/buildings', params), get('/api/rooms', filtered), get('/api/rooms/all', params),
       get('/api/schedule-info', new URLSearchParams()),
-      target.room ? get('/api/room/schedule', detailParams(params, target.room)).catch(missingRoom) : null,
-      // The heatmap is optional: its failure never discards the availability answer.
-      target.building ? get('/api/heatmap', new URLSearchParams({ building: target.building }))
-        .catch(error => { if (error.kind === 'cancelled') throw error; return null; }) : null,
+      target.room ? get('/api/room/schedule', detailParams(params, target.room)) : null,
+      target.building ? get('/api/heatmap', new URLSearchParams({ building: target.building })) : null,
     ]);
-    noteClock([buildings, rooms, roster, info, detail, heatmap]);
-    if (![buildings.data, rooms.data, roster.data].every(Array.isArray) || !info.data || typeof info.data !== 'object'
-        || (detail && !detail.missing && !Array.isArray(detail.data?.classes))) {
-      throw failure('error', 'The server sent an unexpected answer. Please retry.');
-    }
+    const packets = [buildings, rooms, roster, info, detail, heatmap].filter(Boolean);
+    noteClock(packets);
     let meta;
     try {
-      meta = R.snapshotMetadata([buildings, rooms, roster, ...(detail ? [detail] : [])]);
-      const infoVersion = info.version || info.data.schedule_version;
-      if (infoVersion && meta.version && infoVersion !== meta.version) {
+      // Invariant 10: every version the batch was answered from, errors
+      // included, must be one; then every context but the weekly heatmap's.
+      // A saved copy's heatmap cannot be asked for again coherently: if it is
+      // from another version it is only unavailable (heatOk below).
+      const checked = packets.filter(p => p !== heatmap || p.cache !== 'offline');
+      const versions = new Set([...checked.map(p => p.version), info.data?.schedule_version].filter(Boolean));
+      if (versions.size > 1) {
         throw failure('inconsistent', 'The schedule changed during the update. Retry for a consistent answer.');
       }
+      const failed = [buildings, rooms, roster, info].find(p => p.error)
+        || (detail?.error && detail.error.status !== 404 ? detail : null);
+      if (failed) throw failed.error;
+      meta = R.snapshotMetadata([buildings, rooms, roster, ...(detail ? [detail] : [])]);
     } catch (error) {
       // Network-only (invariant 1): the retry never shows a guess.
       if (error.kind === 'inconsistent' && !retried && gen.current(ticket)) return run({ retried: true });
       throw error;
     }
+    const missingRoom = !!detail?.error;
+    if (![buildings.data, rooms.data, roster.data].every(Array.isArray) || !info.data || typeof info.data !== 'object'
+        || (detail && !missingRoom && !Array.isArray(detail.data?.classes))) {
+      throw failure('error', 'The server sent an unexpected answer. Please retry.');
+    }
     if (meta.offline && (!meta.verified || roster.data.some(r => typeof r.matches_requested_window !== 'boolean'))) {
       throw failure('offline', 'The saved copy uses an older format. Reconnect and retry to check availability.');
     }
-    const heatOk = heatmap && heatmap.data && (!meta.version || heatmap.version === meta.version);
+    // A 404 heatmap of this version is an answer; any other failure, or a
+    // heatmap whose version could not be read, marks only it unavailable.
+    const heatMissing = heatmap?.error?.status === 404 && !!heatmap.version;
+    const heatOk = heatmap && !heatmap.error && heatmap.data && (!meta.version || heatmap.version === meta.version);
     const server = {
       query: q, version: meta.version, context: meta.context, fetchedAt: meta.fetchedAt,
       offline: meta.offline, verified: meta.verified, acceptedAt: mono(), local: false,
       buildings: buildings.data, rooms: rooms.data, roster: roster.data, info: info.data,
-      detail: target.room ? { ...target.room, data: detail.missing ? null : detail.data } : null,
-      heatmap: target.building ? (heatOk ? { building: target.building, version: meta.version, data: heatmap.data }
+      detail: target.room ? { ...target.room, data: missingRoom ? null : detail.data } : null,
+      heatmap: target.building ? (heatOk || heatMissing ? { building: target.building, version: meta.version, data: heatOk ? heatmap.data : null }
         : { building: target.building, version: meta.version, data: null, failed: true }) : null,
     };
     gen.commit(ticket, () => {
@@ -354,55 +356,15 @@ export function createStore({ request, engine, now = () => Date.now(),
       { agreed });
       if (live && agreed) suspended = false;
       if (live) {
-        if (distrusted !== null && engine.copy() === distrusted && engine.version() === server.version) engine.refetch?.();
-        else engine.want(server.version);
+        // distrust() has just asked for a fresh copy if this commit contradicted a guess.
+        if (distrusted !== null && engine.copy() === distrusted && engine.version() === server.version) {
+          if (!contradicted) engine.refetch?.();
+        } else engine.want(server.version);
       }
     });
   }
 
-  async function confirmPartial(ticket, c, target, needDetail, needHeat) {
-    const get = (path, qs) => request(`${path}?${qs}`, { signal: ticket.signal });
-    const pinned = pinnedParams(c);
-    const [detail, heatmap] = await Promise.all([
-      needDetail ? get('/api/room/schedule', detailParams(pinned, target.room)).catch(missingRoom) : null,
-      // The heatmap is optional: failing to get it marks only it unavailable.
-      needHeat ? get('/api/heatmap', new URLSearchParams({ building: target.building }))
-        .catch(error => { if (error.kind === 'cancelled') throw error; return { failed: true }; }) : null,
-    ]);
-    noteClock([detail, heatmap]);
-    const mismatch = () => {
-      // The server's schedule is not the one on screen: neither the local
-      // answer nor the engine copy behind it may stand.
-      if (!gen.current(ticket)) return undefined;
-      if (state.provisional) distrust();
-      set({ provisional: null });
-      return run();
-    };
-    if (detail) {
-      // A 404 is checked like any answer (invariant 10); one without a
-      // readable version cannot be verified, so a full refresh decides.
-      if (detail.cache === 'offline') return mismatch();
-      const meta = R.snapshotMetadata([detail]);
-      if (!meta.verified || meta.version !== c.version || meta.context.day !== c.context.day
-          || meta.context.at !== c.context.at || (!detail.missing && !Array.isArray(detail.data?.classes))) return mismatch();
-    }
-    if (heatmap && !heatmap.failed && (heatmap.cache === 'offline' || heatmap.version !== c.version)) return mismatch();
-    gen.commit(ticket, () => {
-      const server = {
-        ...c,
-        detail: needDetail ? { ...target.room, data: detail.data } : c.detail,
-        heatmap: needHeat ? (heatmap.failed ? { building: target.building, version: c.version, data: null, failed: true }
-          : { building: target.building, version: c.version, data: heatmap.data }) : c.heatmap,
-      };
-      const guess = state.provisional;
-      const contradicted = contradicts(guess, server, ['detail', 'heatmap']);
-      if (contradicted) distrust();
-      set({ confirmed: share(server, guess, c), provisional: null, busy: false, offset: displayOffset() },
-        { agreed: !contradicted && !guessFailed(guess, server) });
-    });
-  }
-
-  function run({ interactive = false, partialOk = interactive, retried = false } = {}) {
+  function run({ interactive = false, retried = false } = {}) {
     const target = state.target;
     const ticket = gen.begin(canonical([queryKey(target.query), target.room, target.building]));
     const requested = state.requested + 1;
@@ -414,23 +376,22 @@ export function createStore({ request, engine, now = () => Date.now(),
       return Promise.resolve();
     }
     const c = state.confirmed;
-    const partial = partialOk && fresh(c) && HEALTHY.has(state.phase) && queryKey(c.query) === queryKey(target.query);
-    const needDetail = !!target.room && !roomMatches(c?.detail, target.room);
-    const needHeat = !!target.building && !heatReady(c, target.building);
-    if (partial && !needDetail && !needHeat) {
+    // An interaction that opens nothing and changes no query (closing a
+    // panel) asks nothing. Anything else, an opening included (invariant 9),
+    // is a full batch.
+    const unchanged = interactive && fresh(c) && HEALTHY.has(state.phase) && queryKey(c.query) === queryKey(target.query)
+      && (!target.room || roomMatches(c.detail, target.room)) && (!target.building || heatReady(c, target.building));
+    if (unchanged) {
       set({ provisional: null, busy: false, requested });
       return Promise.resolve();
     }
     let provisional = null;
-    if (interactive && localAllowed(target.query, partial)) {
-      try { provisional = partial ? localPartial(c, target, needDetail, needHeat) : localFull(c, target); }
+    if (interactive && localAllowed(target.query)) {
+      try { provisional = localFull(c, target); }
       catch { provisional = null; }
     }
-    set(partial
-      ? { provisional, busy: true, requested }
-      : { provisional, busy: true, requested, phase: c ? 'refreshing' : 'loading', error: '' });
-    const work = partial ? confirmPartial(ticket, c, target, needDetail, needHeat) : confirmFull(ticket, target, retried);
-    return work.catch(error => settle(ticket, error));
+    set({ provisional, busy: true, requested, phase: c ? 'refreshing' : 'loading', error: '' });
+    return confirmFull(ticket, target, retried).catch(error => settle(ticket, error));
   }
 
   return {

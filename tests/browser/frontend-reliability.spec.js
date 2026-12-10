@@ -118,12 +118,12 @@ test('refresh updates the list, building tiles, open room and search without dro
   await expect(finder(page)).not.toContainText('217');
 });
 
-test('tapping a room asks only for that room and opens scrolled to the selected time', async ({ page, appURL }) => {
+test('tapping a room asks for the current availability with that room and opens scrolled to the selected time', async ({ page, appURL }) => {
   const classes = Array.from({ length: 10 }, (_, i) => ({ start_min: 420 + i * 80, end_min: 495 + i * 80, is_current: false, course: `C${i}` }));
   classes[4].is_current = true; // 12:00–13:15; the query time is 13:00
   const calls = await contract(page, { intercept: async (route, url) => {
     if (url.pathname !== '/api/room/schedule') return false;
-    await route.fulfill({ json: { ...detail(rooms[0], url.searchParams), classes }, headers: { ...headersFor(url), 'X-Query-Preview': '1' } });
+    await route.fulfill({ json: { ...detail(rooms[0], url.searchParams), classes }, headers: headersFor(url) });
     return true;
   } });
   await page.setViewportSize({ width: 390, height: 664 });
@@ -131,10 +131,11 @@ test('tapping a room asks only for that room and opens scrolled to the selected 
   const before = calls.length;
   await tapRoom(page, 'CKB', '217');
   await expect(page.locator('#room-classes')).toContainText('C4');
-  expect(calls.slice(before).map(u => u.pathname)).toEqual(['/api/room/schedule']);
-  // The answer is pinned to the minute on screen, so the sheet never mixes two moments.
-  expect(calls[before].searchParams.get('day')).toBe('Monday');
-  expect(calls[before].searchParams.get('at')).toBe('13:00');
+  // Like a refresh: the roster, buildings and room together, at the live minute,
+  // checked as one batch so the sheet never mixes two moments.
+  expect(calls.slice(before).map(u => u.pathname).sort()).toEqual(
+    ['/api/buildings', '/api/room/schedule', '/api/rooms', '/api/rooms/all', '/api/schedule-info']);
+  expect(calls.slice(before).every(u => !u.searchParams.get('at'))).toBe(true);
   const marker = page.locator('#room-classes [data-now-marker]');
   await expect(marker).toHaveText('Now · 1:00 PM');
   expect(await marker.evaluate(el => el.nextElementSibling.textContent)).toContain('C4');
@@ -147,12 +148,12 @@ test('tapping a room asks only for that room and opens scrolled to the selected 
   // A periodic refresh re-renders the room without moving the reader.
   await page.locator('#room-classes').evaluate(el => { el.scrollTop = 0; });
   await reconnect(page);
-  await expect.poll(() => countOf(calls, '/api/rooms/all')).toBe(2);
+  await expect.poll(() => countOf(calls, '/api/rooms/all')).toBe(3);
   await expect(page.locator('#room-classes')).toHaveJSProperty('scrollTop', 0);
 });
 
 for (const [name, change] of [['schedule version', { 'X-Schedule-Version': 'v2' }], ['minute', { 'X-Query-Time': '13:01' }]]) {
-  test(`a room answer for a different ${name} falls back to a full coherent refresh`, async ({ page, appURL }) => {
+  test(`a room answer for a different ${name} is never committed: the batch is asked again`, async ({ page, appURL }) => {
     let shift = false;
     const calls = await contract(page, { intercept: async (route, url) => {
       if (url.pathname !== '/api/room/schedule' || !shift) return false;
@@ -163,7 +164,9 @@ for (const [name, change] of [['schedule version', { 'X-Schedule-Version': 'v2' 
     shift = true;
     const before = calls.length;
     await tapRoom(page, 'CKB', '217');
-    await expect.poll(() => calls.slice(before).some(u => u.pathname === '/api/rooms/all')).toBe(true);
+    await expect.poll(() => countOf(calls.slice(before), '/api/rooms/all')).toBe(2); // the open and its one retry
+    await expect(status(page)).toHaveAttribute('data-state', 'inconsistent');
+    await expect(roomSheet(page).locator('#room-status')).not.toContainText('Free until');
   });
 }
 

@@ -64,6 +64,7 @@
               aria-label="Room {r.room}, {s.text}{fit ? `. ${fit}` : ''}. Open schedule." title={fit ? `${s.text}. ${fit}` : s.text} onclick={() => openRoom(r.building, r.room)}>
               <span class="num tile-room">{r.room}</span>
               <span class="tile-status">{s.short}</span>
+              {#if fit}<span class="tile-note" aria-hidden="true">Not whole window</span>{/if}
             </button>
           {/each}
         </div>
@@ -98,6 +99,7 @@
   .tile:hover { border-color: var(--line-strong); }
   .tile-room { font-weight: 600; overflow-wrap: anywhere; }
   .tile-status { font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
+  .tile-note { font-size: 11px; line-height: 1.25; color: var(--text-2); overflow-wrap: anywhere; }
   .tile.free { background: var(--free-soft); border-color: transparent; } .tile.free .tile-status { color: var(--free); }
   .tile.soon { background: var(--soon-soft); border-color: transparent; } .tile.soon .tile-status { color: var(--soon); }
   .tile.busy .tile-status { color: var(--busy); }

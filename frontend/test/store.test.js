@@ -73,20 +73,19 @@ describe('local answers', () => {
     expect(confirmed.query).toEqual(PREVIEW);
   });
 
-  it('a room tap answers the detail pinned to the confirmed minute and confirms only that room', async () => {
+  it('a room tap answers locally, then asks the server for the live availability with the room', async () => {
     await loaded();
     const before = server.calls.length;
     const pending = store.setTarget({ room: { building: 'FMH', room: '101' } });
     const local = store.state.provisional;
     expect(local.detail).toMatchObject({ building: 'FMH', room: '101' });
     expect(local.detail.data.occupied_now).toBe(true);
-    expect(local.rooms).toBe(store.state.confirmed.rooms);
     await pending;
     const asked = server.calls.slice(before);
-    expect(asked.map(u => u.pathname)).toEqual(['/api/room/schedule']);
-    expect(asked[0].searchParams.get('day')).toBe('Monday');
-    expect(asked[0].searchParams.get('at')).toBe('13:00');
-    expect(store.state.confirmed.detail).toBe(local.detail);
+    expect(asked.map(u => u.pathname)).toEqual(['/api/buildings', '/api/rooms', '/api/rooms/all', '/api/schedule-info', '/api/room/schedule']);
+    // At the live minute, like a refresh: nothing is pinned to the minute on screen.
+    expect(asked.every(u => !u.searchParams.get('at'))).toBe(true);
+    for (const panel of ['detail', 'rooms', 'roster', 'buildings']) expect(store.state.confirmed[panel]).toBe(local[panel]);
   });
 
   it('opening a building answers its heatmap locally and confirms it', async () => {
@@ -215,6 +214,9 @@ describe('the provisional layer is dropped atomically', () => {
     expect(store.localAllowed()).toBe(false);
     expect(engine.wanted).toContain('v2');
     engine.swap(server.data);
+    // The commit contradicted the guess, so it does not lift the suspension itself.
+    expect(store.localAllowed()).toBe(false);
+    await store.refresh();
     expect(store.localAllowed()).toBe(true);
   });
 
@@ -226,9 +228,11 @@ describe('the provisional layer is dropped atomically', () => {
     await pending;
     await tick(); await tick();
     expect(store.state.provisional).toBeNull();
-    // The follow-up full refresh rejects the mismatched heatmap rather than show it.
-    expect(store.state.confirmed.heatmap).toMatchObject({ building: 'CKB', data: null });
-    expect(server.calls.some(u => u.pathname === '/api/rooms/all' && server.calls.indexOf(u) > 3)).toBe(true);
+    // The heatmap is part of the batch's coherence check: retried once, then
+    // reported, and never committed beside rows of another version.
+    expect(server.calls.filter(u => u.pathname === '/api/heatmap')).toHaveLength(2);
+    expect(store.state.phase).toBe('inconsistent');
+    expect(store.state.confirmed.heatmap).toBeNull();
   });
 });
 
@@ -672,7 +676,7 @@ describe('round 2: reopening a room asks the server', () => {
     await pending;
     const asked = server.calls.slice(before).filter(u => u.pathname === '/api/room/schedule');
     expect(asked.length).toBeGreaterThanOrEqual(1);
-    expect(asked[0].searchParams.get('at')).toBe('13:00');
+    expect(asked[0].searchParams.get('at')).toBeNull(); // the live minute
     expect(store.state.provisional).toBeNull();
     expect(store.state.phase).toBe('success');
     expect(visible(store.state).detail).toMatchObject(CKB217);
@@ -690,7 +694,7 @@ describe('round 2: reopening a room asks the server', () => {
     expect(store.state.provisional).toBeNull();
     expect(visible(store.state).detail).toBeNull();
     await pending;
-    expect(server.calls.slice(before).map(u => u.pathname)).toEqual(['/api/room/schedule']);
+    expect(server.calls.slice(before).map(u => u.pathname)).toEqual(['/api/buildings', '/api/rooms', '/api/rooms/all', '/api/schedule-info', '/api/room/schedule']);
     expect(visible(store.state).detail.data.occupied_now).toBe(true);
   });
 });
@@ -713,9 +717,7 @@ describe('round 2: a guessed heatmap that fails suspends guessing', () => {
     hold.resolve();
     await second;
     expect(store.state.confirmed.heatmap.data.total_rooms).toBe(2);
-    // Still suspended: only a live full commit lifts it.
-    expect(store.suspended).toBe(true);
-    await store.refresh();
+    // The reopen was a live full commit with no guess on screen: it lifts the suspension.
     expect(store.suspended).toBe(false);
   });
 
@@ -782,7 +784,7 @@ describe('round 3: reopening any panel asks the server', () => {
     await pending;
     await tick(); await tick();
     const asked = server.calls.slice(before).map(u => u.pathname);
-    expect(asked[0]).toBe('/api/heatmap');
+    expect(asked).toEqual(['/api/buildings', '/api/rooms', '/api/rooms/all', '/api/schedule-info', '/api/heatmap']);
     expect(store.state.phase).toBe('success');
     expect(store.state.confirmed.version).toBe('v2');
     expect(ckb217(visible(store.state)).empty).toBe(false);
@@ -801,7 +803,7 @@ describe('round 3: reopening any panel asks the server', () => {
     expect(store.state.provisional).toBeNull();
     expect(visible(store.state).heatmap).toBeNull();
     await pending;
-    expect(server.calls.slice(before).map(u => u.pathname)).toEqual(['/api/heatmap']);
+    expect(server.calls.slice(before).map(u => u.pathname)).toEqual(['/api/buildings', '/api/rooms', '/api/rooms/all', '/api/schedule-info', '/api/heatmap']);
     expect(visible(store.state).heatmap).not.toBe(kept);
     expect(same(visible(store.state).heatmap.data, kept.data)).toBe(false);
   });
@@ -812,7 +814,7 @@ describe('round 3: reopening any panel asks the server', () => {
     await store.setTarget({ building: 'FMH' });
     const before = server.calls.length;
     await store.setTarget({ building: 'CKB' });
-    expect(server.calls.slice(before).map(u => u.pathname)).toEqual(['/api/heatmap']);
+    expect(server.calls.slice(before).map(u => u.pathname)).toEqual(['/api/buildings', '/api/rooms', '/api/rooms/all', '/api/schedule-info', '/api/heatmap']);
   });
 });
 
@@ -860,5 +862,117 @@ describe('round 3: reliability.request keeps a 404\'s headers', () => {
     expect(error.status).toBe(404);
     expect(error.packet).toMatchObject({ version: 'v7', cache: 'network', serverTime: NOW,
       context: { day: 'Monday', at: '13:00', timezone: 'America/New_York', preview: false } });
+  });
+});
+
+describe('round 4: opening a panel asks the server for current availability', () => {
+  const T1430 = Date.parse('2026-10-05T18:30:00.000Z'); // CKB 217's class starts at 14:30 Eastern
+  const ckb = s => s.roster.filter(r => r.building === 'CKB');
+  const FMH_ONLY = () => dataset('v2', BASE_ROOMS.filter(r => r.building === 'FMH'));
+
+  it('a reopened building removed by an upload: the versioned heatmap 404 is checked with the rows, and CKB is gone', async () => {
+    await loaded();
+    await store.setTarget({ building: 'CKB' });
+    expect(ckb(store.state.confirmed)).toHaveLength(2);
+    await store.setTarget({ building: '' });
+    server.data = FMH_ONLY(); // a replacement schedule with only FMH, before the periodic refresh
+    await store.setTarget({ building: 'CKB' });
+    await tick(); await tick();
+    const { confirmed, provisional, phase } = store.state;
+    expect(provisional).toBeNull();
+    expect(phase).toBe('success');
+    expect(confirmed.version).toBe('v2');
+    expect(ckb(confirmed)).toEqual([]); // no "2 free", no "Until 2:30"
+    expect(confirmed.buildings.map(b => b.building)).toEqual(['FMH']);
+    // The 404 is an answer ("not in this schedule"), not a failure to ask again.
+    expect(confirmed.heatmap).toEqual({ building: 'CKB', version: 'v2', data: null });
+  });
+
+  it('a heatmap 404 from the new schedule is never committed beside rows from the old one', async () => {
+    await loaded();
+    const hold = deferred();
+    server.hooks.before = u => (u.pathname === '/api/heatmap' ? hold.promise : undefined);
+    const pending = store.setTarget({ building: 'CKB' });
+    await tick(); await tick(); // the rows are answered from v1
+    server.data = FMH_ONLY(); // the upload lands; the heatmap is answered from it: a 404 carrying v2
+    server.hooks.before = null;
+    hold.resolve();
+    await pending;
+    await tick(); await tick();
+    const { confirmed, phase } = store.state;
+    expect(server.calls.filter(u => u.pathname === '/api/heatmap')).toHaveLength(2); // one coherence retry
+    expect(phase).toBe('success');
+    expect(confirmed.version).toBe('v2');
+    expect(ckb(confirmed)).toEqual([]);
+    expect(confirmed.heatmap).toEqual({ building: 'CKB', version: 'v2', data: null });
+  });
+
+  it('a building opened just after a class starts shows the live minute, not the loaded one', async () => {
+    clock = T1430 - 60_000; // load at 2:29 PM
+    await loaded();
+    expect(ckb(store.state.confirmed).find(r => r.room === '217').empty).toBe(true);
+    clock = T1430 + 20_000; // open CKB at 2:30:20, while the snapshot is still fresh
+    const before = server.calls.length;
+    const pending = store.setTarget({ building: 'CKB' });
+    const guess = store.state.provisional;
+    if (guess) expect(guess.roster.find(r => r.room === '217').empty).toBe(false);
+    await pending;
+    expect(server.calls.slice(before).map(u => u.pathname)).toEqual(
+      ['/api/buildings', '/api/rooms', '/api/rooms/all', '/api/schedule-info', '/api/heatmap']);
+    const { confirmed } = store.state;
+    expect(confirmed.context.at).toBe('14:30');
+    expect(confirmed.heatmap.data.total_rooms).toBe(2);
+    expect(ckb(visible(store.state)).find(r => r.room === '217').empty).toBe(false); // not "Until 2:30"
+  });
+
+  it('a room opened just after its class starts shows it busy, with the rows to match', async () => {
+    clock = T1430 - 60_000;
+    await loaded();
+    clock = T1430 + 20_000;
+    await store.setTarget({ room: { building: 'CKB', room: '217' } });
+    const { confirmed } = store.state;
+    expect(confirmed.context.at).toBe('14:30');
+    expect(confirmed.detail.data.occupied_now).toBe(true);
+    expect(ckb(confirmed).find(r => r.room === '217').empty).toBe(false);
+  });
+
+  it('a previewed building open asks at the minute on screen', async () => {
+    await loaded();
+    await store.setTarget({ query: PREVIEW });
+    const before = server.calls.length;
+    await store.setTarget({ building: 'CKB' });
+    const asked = server.calls.slice(before).filter(u => u.pathname !== '/api/schedule-info' && u.pathname !== '/api/heatmap');
+    expect(asked).toHaveLength(3);
+    for (const u of asked) expect([u.searchParams.get('day'), u.searchParams.get('at')]).toEqual(['Monday', '15:00']);
+  });
+
+  it('an HTTP error keeps its version for the coherence check: a roster 500 from a new schedule is retried', async () => {
+    await loaded();
+    let failed = false;
+    server.hooks.before = u => {
+      if (u.pathname === '/api/rooms/all' && !failed) {
+        failed = true;
+        throw Object.assign(new Error('outage'), { kind: 'error', status: 500,
+          packet: { version: 'v2', cache: 'network', context: null } });
+      }
+      return undefined;
+    };
+    await store.setTarget({ building: 'CKB' });
+    expect(server.calls.filter(u => u.pathname === '/api/rooms/all')).toHaveLength(3); // load, open, retry
+    expect(store.state.phase).toBe('success');
+  });
+
+  it('an HTTP error of the batch\'s own version is still an error', async () => {
+    await loaded();
+    server.hooks.before = u => {
+      if (u.pathname === '/api/rooms/all') {
+        throw Object.assign(new Error('outage'), { kind: 'error', status: 500,
+          packet: { version: 'v1', cache: 'network', context: null } });
+      }
+      return undefined;
+    };
+    await store.setTarget({ building: 'CKB' });
+    expect(server.calls.filter(u => u.pathname === '/api/rooms/all')).toHaveLength(2); // no retry
+    expect(store.state.phase).toBe('error');
   });
 });
