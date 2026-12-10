@@ -4,8 +4,7 @@
 const { test, expect } = require('./fixtures');
 const { status, list, roomRow, roomSheet, buildingPanel, filterSheet, settled } = require('./helpers');
 
-// A panel opening asks for the live minute, so a live local answer needs "now"
-// clear of a minute boundary (store invariant 5): 1:00:20 PM, not 1:00:00.
+// A live local answer needs a clock sample clear of a minute boundary.
 test.use({ fixtureNow: '2026-10-05T17:00:20.000Z' });
 
 /** Matches only the first request for a path: a panel opening's own batch, not a later refresh. */
@@ -61,19 +60,25 @@ async function countMutations(locator) {
 test('a room opens instantly from the local copy, scrolled to now, and agreement changes nothing on screen', async ({ page, appURL }) => {
   await localReady(page, appURL);
   const { seen, release } = await hold(page, url => url.pathname === '/api/room/schedule');
+  const requests = [];
+  page.on('request', request => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith('/api/')) requests.push(pathname);
+  });
   await roomRow(page, 'CKB', '217').click();
   const sheet = roomSheet(page);
   // Shown while the server's answer is still held.
   await expect(sheet.locator('#room-status')).toContainText('Free until 2:30');
   await expect(sheet.locator('[data-now-marker]')).toHaveText('Now · 1:00 PM');
   await expect.poll(() => seen.length).toBe(1);
-  expect(seen[0].searchParams.get('at')).toBeNull(); // the live minute, with the roster in the same batch
+  expect(seen[0].searchParams.get('at')).toBe('13:00');
   const mutations = await countMutations(sheet);
   const confirmed = page.waitForResponse(r => new URL(r.url()).pathname === '/api/room/schedule');
   release();
   await confirmed;
   await page.waitForTimeout(250);
   expect(await mutations()).toBe(0);
+  expect(requests).toEqual(['/api/room/schedule']);
 });
 
 test('a filter change answers locally, and agreement leaves the list untouched', async ({ page, appURL }) => {
@@ -264,26 +269,36 @@ test('a room removed by an upload is reported once the server is asked', async (
   await expect(roomRow(page, 'CKB', '999')).toBeVisible();
 });
 
-test('a heatmap from another schedule version is never shown', async ({ page, appURL }) => {
+test('an old heatmap is withheld while the building shows availability from the new schedule', async ({ page, appURL, request, server }) => {
   await localReady(page, appURL, '?view=dashboard');
+  const old = await request.get('/api/heatmap?building=CKB');
+  const csv = 'Term,Course,Title,Days,Times,Location,Max,Instructor,Delivery Mode\n'
+    + '202690,TEST 101,Moved class,M,12:00 PM - 3:00 PM,CKB 217,30,Test Instructor,Face-to-Face\n'
+    + '202690,TEST 104,Synthetic hyphenated room,M,4:00 PM - 5:00 PM,CKB G-08,20,Test Instructor,Face-to-Face\n';
+  const upload = await request.post('/api/upload-schedule', {
+    multipart: { password: server.uploadPassword, file: { name: 'moved.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) } },
+  });
+  expect(upload.ok()).toBe(true);
   const g = gate();
+  let heatCalls = 0;
   await page.route('**/api/heatmap*', async route => {
+    heatCalls++;
     await g.opened;
-    const response = await route.fetch();
-    await route.fulfill({ response, headers: { ...response.headers(), 'x-schedule-version': 'some-other-version' } });
+    await route.fulfill({ response: old });
   });
   const rosterCalls = [];
   page.on('request', r => { if (new URL(r.url()).pathname === '/api/rooms/all') rosterCalls.push(r); });
   await page.getByRole('button', { name: /^Central King Building/ }).click();
   const panel = buildingPanel(page);
-  await expect(panel.locator('.heat-cell').first()).toBeAttached(); // the local week, while the server is asked
   g.open();
   await expect(panel.locator('#building-heatmap')).toContainText('Weekly schedule unavailable');
   await expect(panel.locator('.heat-cell')).toHaveCount(0);
   // The heatmap is checked with the rows it was asked with: retried once, then reported.
   await expect.poll(() => rosterCalls.length).toBe(2);
-  await expect(status(page)).toHaveAttribute('data-state', 'inconsistent');
-  await expect(panel).toContainText('217');
+  expect(heatCalls).toBe(2);
+  await expect(status(page)).toHaveAttribute('data-state', 'success');
+  await expect(panel.locator('.stats')).toContainText('1 free');
+  await expect(panel.locator('button[data-room="217"]')).toContainText('In use');
 });
 
 test('reopening a room asks the server again, and a newer schedule replaces the kept answer', async ({ page, appURL, request, server }) => {
@@ -306,12 +321,35 @@ test('reopening a room asks the server again, and a newer schedule replaces the 
   });
   expect(upload.status()).toBe(200);
   const before = detailCalls.length;
+  const roster = await hold(page, url => url.pathname === '/api/rooms/all');
+  const answer = page.waitForResponse(r => new URL(r.url()).pathname === '/api/room/schedule');
   await roomRow(page, 'CKB', '217').click();
+  expect((await (await answer).json()).occupied_now).toBe(true);
+  await expect.poll(() => roster.seen.length).toBe(1);
+  await expect(sheet.locator('#room-status')).toHaveText('Loading…');
+  expect(detailCalls[before].searchParams.get('at')).toBe('13:00');
+  roster.release();
   await expect.poll(() => detailCalls.length).toBeGreaterThan(before);
-  expect(detailCalls[before].searchParams.get('at')).toBeNull(); // the live minute
   await expect(sheet.locator('#room-status')).toContainText('In use until 3:00');
   await expect(sheet.locator('#room-status')).not.toContainText('Free until');
   await expect(status(page)).toHaveAttribute('data-state', 'success');
+  expect(detailCalls.slice(before).map(url => url.searchParams.get('at'))).toEqual(['13:00', null]);
+});
+
+test('a versioned malformed heatmap falls back without a rendering error', async ({ page, appURL }) => {
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await localReady(page, appURL, '?view=dashboard');
+  await page.route('**/api/heatmap*', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { error: 'Unexpected heatmap' } });
+  });
+  await page.getByRole('button', { name: /^Central King Building/ }).click();
+  const panel = buildingPanel(page);
+  await expect(panel.locator('#building-heatmap')).toHaveText('Weekly schedule unavailable.');
+  await expect(panel.locator('.stats')).toContainText('2 free');
+  await expect(status(page)).toHaveAttribute('data-state', 'success');
+  expect(errors).toEqual([]);
 });
 
 test('a heatmap 503 suspends guessing: reopening shows no guessed week while the next request is held', async ({ page, appURL }) => {

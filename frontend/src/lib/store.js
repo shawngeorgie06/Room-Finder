@@ -10,7 +10,7 @@
  *
  * Everything renders from `provisional ?? confirmed` (see visible()).
  *
- * Invariants, each enforced in exactly one place below:
+ * Invariants:
  *  1. Only a direct user interaction (setTarget) may answer locally. Every
  *     refresh, Retry, reconnect, coherence retry and follow-up is network-only:
  *     run() answers locally only when called with `interactive`.
@@ -41,21 +41,30 @@
  *     failed, never as an answer, so asking again re-requests it.
  *  8. Engine errors (a 4xx-shaped answer such as an ended window) never become
  *     a local answer: when unsure, the server decides.
- *  9. Opening any panel (a room's detail, a building's heatmap: every entry in
- *     OPENERS) asks the server for the screen's current availability, like a
- *     refresh: one full batch (buildings, rooms, roster, info and the open
- *     panels) at the live minute, or at the previewed minute. A panel never
- *     re-checks only itself against the snapshot on screen: a weekly heatmap
- *     or a pinned room confirms neither the live minute nor the rows the
- *     panel shows. Panel data kept from an earlier open is never shown as
- *     confirmed for the new one; only a local answer may show meanwhile
- *     (invariant 1).
- * 10. Every packet of a batch takes part in its coherence check, an HTTP error
- *     included: an error carries the version (and context) it was answered
- *     from, which is compared before the error is read. A 404 room or heatmap
- *     of the batch's version is an answer ("not in this schedule"); any other
- *     error of that version is a failure; an error of another version is an
- *     incoherent batch, retried once.
+ *  9. Opening a panel clears its retained answer and checks with the server.
+ *     Only a local answer may show while waiting (invariant 1).
+ *     - A room open asks for that room alone, at the minute on screen, when
+ *       the confirmed snapshot can vouch for that minute (live, verified,
+ *       healthy, same query, under FRESH_MS old, no full request pending).
+ *       A live answer matching the snapshot's version and pinned context
+ *       commits only the detail panel. A mismatch, offline replay or failure
+ *       clears the guess and starts a network-only full refresh.
+ *     - Any other opening (a building, a room when the snapshot cannot
+ *       vouch for its minute) is one full batch at the live or previewed
+ *       minute, like a refresh, so the tiles and the panel agree.
+ * 10. Required packets in a full batch must be coherent. An HTTP error
+ *     carries the version (and context) it was
+ *     answered from, compared before the error is read. A 404 room of the
+ *     batch's version is an answer ("not in this schedule"); any other error
+ *     of that version is a failure; another version is an incoherent batch,
+ *     retried once. The weekly heatmap is optional: one that fails, is of
+ *     another version after the retry, or is malformed is stored as failed
+ *     (invariant 7) and the availability panels still commit.
+ * 11. A contradiction rolls back at once. As each response of a request
+ *     arrives, it is compared with the guess for its panel (data, version,
+ *     context); on the first disagreement the whole provisional layer leaves
+ *     the screen (back to confirmed, with Loading for the opened panel),
+ *     without waiting for the rest. The final commit stays atomic.
  *
  * A guessed panel the server then failed to give (a failed heatmap) left the
  * screen without agreement: invariant 3 applies, though not invariant 4.
@@ -93,6 +102,16 @@ const OPENERS = [
   { field: 'building', panel: 'heatmap', opens: (was, next) => !!next && was !== next },
 ];
 const heatReady = (c, building) => !!c?.heatmap && c.heatmap.building === building && c.heatmap.version === c.version && !c.heatmap.failed;
+/** A weekly heatmap payload the panel can draw: anything else is "unavailable". */
+export function heatShape(data) {
+  const { days, hours, total_rooms: total } = data ?? {};
+  return Number.isInteger(total) && total >= 0
+    && Array.isArray(hours) && hours.length > 0 && new Set(hours).size === hours.length
+    && hours.every(hour => Number.isInteger(hour) && hour >= 0 && hour < 24)
+    && Array.isArray(days) && days.length === DAYS.length
+    && days.every(counts => Array.isArray(counts) && counts.length === hours.length
+      && counts.every(count => Number.isInteger(count) && count >= 0 && count <= total));
+}
 
 /** What the screen shows. */
 export function visible(state) {
@@ -133,6 +152,7 @@ export function createStore({ request, engine, now = () => Date.now(),
   let suspended = false;  // invariant 3: a guess was taken back
   let distrusted = null;  // invariant 4: the engine copy the server contradicted
   let sample = null;      // invariant 5: the best server-clock sample
+  let pending = null;     // what the request in flight is: 'room' (invariant 9) or 'full'
   let state = Object.freeze({
     target: { query, room: null, building: '' },
     confirmed: null,
@@ -228,6 +248,21 @@ export function createStore({ request, engine, now = () => Date.now(),
     return params;
   }
 
+  // Invariant 9: a room-only open asks at the snapshot's own minute, so the
+  // sheet never mixes two moments. Setting both fields makes even a partial
+  // preview exact, and the server labels the answer a preview.
+  function pinnedParams(c) {
+    const params = R.queryParams(c.query);
+    params.set('day', c.context.day);
+    params.set('at', c.context.at);
+    return params;
+  }
+
+  function localRoom(c, target) {
+    return { ...c, local: true, detail: { ...target.room,
+      data: orMissing(() => ask('/api/room/schedule', detailParams(pinnedParams(c), target.room), serverClock()).data) } };
+  }
+
   function localFull(c, target) {
     const clock = serverClock(), version = engine.version();
     const params = R.queryParams(target.query), filtered = R.queryParams(target.query, true);
@@ -265,6 +300,32 @@ export function createStore({ request, engine, now = () => Date.now(),
     });
   }
 
+  // Invariant 11: does this one response disagree with the guess for its
+  // panel? A failure without an answer (no version, or another error of the
+  // same version) is not a disagreement; the final commit judges it.
+  function packetContradicts(guess, key, packet, context = guess?.context) {
+    if (!guess || !packet) return false;
+    if (packet.version && packet.version !== guess.version) return true;
+    const infoVersion = packet.data?.schedule_version;
+    if (key === 'info') return !!infoVersion && infoVersion !== guess.version;
+    if (key !== 'heatmap' && packet.context && !same(packet.context, context)) return true;
+    if (packet.error && !(packet.error.status === 404 && (key === 'detail' || key === 'heatmap'))) return false;
+    if (key === 'heatmap' && !packet.error && !heatShape(packet.data)) return false;
+    const data = packet.error ? null : packet.data;
+    if (key === 'detail') return !!guess.detail && !same(guess.detail.data, data);
+    if (key === 'heatmap') return !!guess.heatmap && !same(guess.heatmap.data, data);
+    return guess[key] !== undefined && !same(guess[key], data);
+  }
+
+  // Drop the guess now, without waiting for the rest of the request. Returns
+  // whether it did, so the commit knows the guess was contradicted.
+  function rollBack(ticket, guess, key, packet, context) {
+    if (!gen.current(ticket) || !guess || state.provisional !== guess || !packetContradicts(guess, key, packet, context)) return false;
+    distrust();
+    set({ provisional: null });
+    return true;
+  }
+
   // A guessed panel the server failed to give: the guess is taken back without
   // agreement (invariant 3), though nothing shows the engine copy was wrong.
   function guessFailed(guess, server) {
@@ -293,26 +354,33 @@ export function createStore({ request, engine, now = () => Date.now(),
       error: error.message || 'Could not load the schedule. Please retry.' });
   }
 
-  async function confirmFull(ticket, target, retried) {
+  async function confirmFull(ticket, target, retried, contradictedBefore) {
     const q = target.query;
     const params = R.queryParams(q), filtered = R.queryParams(q, true);
-    const get = (path, qs) => settled(request(path + (qs.toString() ? `?${qs}` : ''), { signal: ticket.signal }));
+    const guess = state.provisional;
+    // A request made because a guess was contradicted never lifts the
+    // suspension (invariant 3), even with no guess left on screen.
+    let rolledBack = contradictedBefore;
+    // Invariant 11: each response is compared with the guess as it lands.
+    const get = (key, path, qs) => settled(request(path + (qs.toString() ? `?${qs}` : ''), { signal: ticket.signal }))
+      .then(packet => { if (rollBack(ticket, guess, key, packet)) rolledBack = true; return packet; });
     const [buildings, rooms, roster, info, detail, heatmap] = await Promise.all([
-      get('/api/buildings', params), get('/api/rooms', filtered), get('/api/rooms/all', params),
-      get('/api/schedule-info', new URLSearchParams()),
-      target.room ? get('/api/room/schedule', detailParams(params, target.room)) : null,
-      target.building ? get('/api/heatmap', new URLSearchParams({ building: target.building })) : null,
+      get('buildings', '/api/buildings', params), get('rooms', '/api/rooms', filtered), get('roster', '/api/rooms/all', params),
+      get('info', '/api/schedule-info', new URLSearchParams()),
+      target.room ? get('detail', '/api/room/schedule', detailParams(params, target.room)) : null,
+      target.building ? get('heatmap', '/api/heatmap', new URLSearchParams({ building: target.building })) : null,
     ]);
-    const packets = [buildings, rooms, roster, info, detail, heatmap].filter(Boolean);
-    noteClock(packets);
+    if (!gen.current(ticket)) return;
+    const required = [buildings, rooms, roster, info, detail].filter(Boolean);
+    noteClock([...required, heatmap]);
     let meta;
     try {
-      // Invariant 10: every version the batch was answered from, errors
-      // included, must be one; then every context but the weekly heatmap's.
-      // A saved copy's heatmap cannot be asked for again coherently: if it is
-      // from another version it is only unavailable (heatOk below).
-      const checked = packets.filter(p => p !== heatmap || p.cache !== 'offline');
-      const versions = new Set([...checked.map(p => p.version), info.data?.schedule_version].filter(Boolean));
+      // Invariant 10: every version the availability packets were answered
+      // from, errors included, must be one; then every context. The weekly
+      // heatmap is optional: another version is retried once with the batch,
+      // then marks only it unavailable (heatOk below). A saved copy's heatmap
+      // cannot be asked for again coherently, so it is never retried.
+      const versions = new Set([...required.map(p => p.version), info.data?.schedule_version].filter(Boolean));
       if (versions.size > 1) {
         throw failure('inconsistent', 'The schedule changed during the update. Retry for a consistent answer.');
       }
@@ -320,9 +388,13 @@ export function createStore({ request, engine, now = () => Date.now(),
         || (detail?.error && detail.error.status !== 404 ? detail : null);
       if (failed) throw failed.error;
       meta = R.snapshotMetadata([buildings, rooms, roster, ...(detail ? [detail] : [])]);
+      const heatAnswered = heatmap?.error ? heatmap.error.status === 404 : heatShape(heatmap?.data);
+      if (!retried && heatAnswered && heatmap.cache !== 'offline' && heatmap.version && meta.version && heatmap.version !== meta.version) {
+        return run({ retried: true, contradicted: rolledBack });
+      }
     } catch (error) {
       // Network-only (invariant 1): the retry never shows a guess.
-      if (error.kind === 'inconsistent' && !retried && gen.current(ticket)) return run({ retried: true });
+      if (error.kind === 'inconsistent' && !retried && gen.current(ticket)) return run({ retried: true, contradicted: rolledBack });
       throw error;
     }
     const missingRoom = !!detail?.error;
@@ -335,8 +407,8 @@ export function createStore({ request, engine, now = () => Date.now(),
     }
     // A 404 heatmap of this version is an answer; any other failure, or a
     // heatmap whose version could not be read, marks only it unavailable.
-    const heatMissing = heatmap?.error?.status === 404 && !!heatmap.version;
-    const heatOk = heatmap && !heatmap.error && heatmap.data && (!meta.version || heatmap.version === meta.version);
+    const heatMissing = heatmap?.error?.status === 404 && !!heatmap.version && heatmap.version === meta.version;
+    const heatOk = heatmap && !heatmap.error && heatShape(heatmap.data) && !!heatmap.version && heatmap.version === meta.version;
     const server = {
       query: q, version: meta.version, context: meta.context, fetchedAt: meta.fetchedAt,
       offline: meta.offline, verified: meta.verified, acceptedAt: mono(), local: false,
@@ -347,9 +419,10 @@ export function createStore({ request, engine, now = () => Date.now(),
     };
     gen.commit(ticket, () => {
       const guess = state.provisional;
-      const contradicted = contradicts(guess, server);
+      const late = contradicts(guess, server);
+      const contradicted = rolledBack || late;
       const agreed = !contradicted && !guessFailed(guess, server);
-      if (contradicted) distrust();
+      if (late) distrust();
       const live = !server.offline && server.verified;
       set({ confirmed: share(server, guess, state.confirmed), provisional: null, busy: false, offset: displayOffset(), error: '',
         phase: server.offline ? 'offline' : !server.verified ? 'unverified' : server.roster.length ? 'success' : 'empty' },
@@ -364,7 +437,30 @@ export function createStore({ request, engine, now = () => Date.now(),
     });
   }
 
-  function run({ interactive = false, retried = false } = {}) {
+  // Invariant 9: one request for the opened room, at the snapshot's minute.
+  async function confirmRoom(ticket, c, target) {
+    const guess = state.provisional;
+    const packet = await settled(request(`/api/room/schedule?${detailParams(pinnedParams(c), target.room)}`, { signal: ticket.signal }));
+    if (!gen.current(ticket)) return;
+    noteClock([packet]);
+    const context = { ...c.context, preview: true };
+    const missing = packet.error?.status === 404;
+    const coherent = packet.cache !== 'offline' && packet.version === c.version && same(packet.context, context)
+      && (missing || (!packet.error && Array.isArray(packet.data?.classes)));
+    if (!coherent) {
+      const contradicted = rollBack(ticket, guess, 'detail', packet, context);
+      return run({ contradicted });
+    }
+    gen.commit(ticket, () => {
+      const server = { ...c, detail: { ...target.room, data: missing ? null : packet.data } };
+      const contradicted = contradicts(guess && state.provisional === guess ? guess : null, server, ['detail']);
+      if (contradicted) distrust();
+      set({ confirmed: share(server, state.provisional, c), provisional: null, busy: false, offset: displayOffset() },
+        { agreed: !contradicted });
+    });
+  }
+
+  function run({ interactive = false, openingRoom = false, openingBuilding = false, retried = false, contradicted = false } = {}) {
     const target = state.target;
     const ticket = gen.begin(canonical([queryKey(target.query), target.room, target.building]));
     const requested = state.requested + 1;
@@ -376,22 +472,26 @@ export function createStore({ request, engine, now = () => Date.now(),
       return Promise.resolve();
     }
     const c = state.confirmed;
-    // An interaction that opens nothing and changes no query (closing a
-    // panel) asks nothing. Anything else, an opening included (invariant 9),
-    // is a full batch.
-    const unchanged = interactive && fresh(c) && HEALTHY.has(state.phase) && queryKey(c.query) === queryKey(target.query)
+    const reusable = fresh(c) && HEALTHY.has(state.phase) && queryKey(c.query) === queryKey(target.query);
+    // An interaction that closes a panel can reuse the remaining answers.
+    const unchanged = interactive && reusable && !openingRoom && !openingBuilding
       && (!target.room || roomMatches(c.detail, target.room)) && (!target.building || heatReady(c, target.building));
     if (unchanged) {
       set({ provisional: null, busy: false, requested });
       return Promise.resolve();
     }
+    // Invariant 9: a room opened on a snapshot that can vouch for its minute
+    // asks for that room alone.
+    const roomOnly = openingRoom && !openingBuilding && reusable && !!c.context && (!state.busy || pending === 'room');
     let provisional = null;
     if (interactive && localAllowed(target.query)) {
-      try { provisional = localFull(c, target); }
+      try { provisional = roomOnly ? localRoom(c, target) : localFull(c, target); }
       catch { provisional = null; }
     }
-    set({ provisional, busy: true, requested, phase: c ? 'refreshing' : 'loading', error: '' });
-    return confirmFull(ticket, target, retried).catch(error => settle(ticket, error));
+    pending = roomOnly ? 'room' : 'full';
+    set({ provisional, busy: true, requested, phase: roomOnly ? state.phase : c ? 'refreshing' : 'loading', error: '' });
+    const work = roomOnly ? confirmRoom(ticket, c, target) : confirmFull(ticket, target, retried, contradicted);
+    return work.catch(error => settle(ticket, error));
   }
 
   return {
@@ -402,12 +502,11 @@ export function createStore({ request, engine, now = () => Date.now(),
       const c = state.confirmed;
       // Invariant 9: a newly opened panel never inherits data kept from an
       // earlier open, so it is asked for again and only a guess shows meanwhile.
-      const dropped = {};
-      for (const { field, panel, opens } of OPENERS) {
-        if (field in patch && opens(state.target[field], patch[field]) && c?.[panel]) dropped[panel] = null;
-      }
+      const opened = OPENERS.filter(({ field, opens }) => field in patch && opens(state.target[field], patch[field]));
+      const dropped = Object.fromEntries(opened.filter(({ panel }) => c?.[panel]).map(({ panel }) => [panel, null]));
       set({ target: { ...state.target, ...patch }, ...(Object.keys(dropped).length ? { confirmed: { ...c, ...dropped } } : {}) });
-      return run({ interactive: true });
+      return run({ interactive: true, openingRoom: opened.some(({ field }) => field === 'room'),
+        openingBuilding: opened.some(({ field }) => field === 'building') });
     },
     /** Refresh, Retry, the timer, a visibility change: always network-only. */
     refresh() { return run(); },

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { createStore, visible, canonical, same, FRESH_MS, CLOCK_MAX_AGE_MS } from '../src/lib/store.js';
 import { BASE_ROOMS, NOW, dataset, deferred, engineFor, fakeServer, tick } from './helpers.js';
-import { R } from '../src/lib/shared.js';
+import { R, Engine } from '../src/lib/shared.js';
 
 const LIVE = Object.freeze({ day: '', at: '', for: 0, until: '', building: '' });
 const PREVIEW = Object.freeze({ day: 'Monday', at: '15:00', for: 0, until: '', building: '' });
@@ -73,8 +73,9 @@ describe('local answers', () => {
     expect(confirmed.query).toEqual(PREVIEW);
   });
 
-  it('a room tap answers locally, then asks the server for the live availability with the room', async () => {
+  it('a room tap answers locally, then asks the server for that room alone at the minute on screen', async () => {
     await loaded();
+    const shown = store.state.confirmed;
     const before = server.calls.length;
     const pending = store.setTarget({ room: { building: 'FMH', room: '101' } });
     const local = store.state.provisional;
@@ -82,10 +83,10 @@ describe('local answers', () => {
     expect(local.detail.data.occupied_now).toBe(true);
     await pending;
     const asked = server.calls.slice(before);
-    expect(asked.map(u => u.pathname)).toEqual(['/api/buildings', '/api/rooms', '/api/rooms/all', '/api/schedule-info', '/api/room/schedule']);
-    // At the live minute, like a refresh: nothing is pinned to the minute on screen.
-    expect(asked.every(u => !u.searchParams.get('at'))).toBe(true);
-    for (const panel of ['detail', 'rooms', 'roster', 'buildings']) expect(store.state.confirmed[panel]).toBe(local[panel]);
+    expect(asked.map(u => u.pathname)).toEqual(['/api/room/schedule']);
+    expect([asked[0].searchParams.get('day'), asked[0].searchParams.get('at')]).toEqual(['Monday', '13:00']);
+    expect(store.state.confirmed.detail).toBe(local.detail);
+    for (const panel of ['rooms', 'roster', 'buildings', 'context', 'version']) expect(store.state.confirmed[panel]).toBe(shown[panel]);
   });
 
   it('opening a building answers its heatmap locally and confirms it', async () => {
@@ -222,17 +223,17 @@ describe('the provisional layer is dropped atomically', () => {
 
   it('when a heatmap comes from another schedule version', async () => {
     await loaded();
-    server.hooks.after = (u, packet) => (u.pathname === '/api/heatmap' && !server.switched ? { ...packet, version: 'v9' } : packet);
+    server.hooks.after = (u, packet) => (u.pathname === '/api/heatmap' ? { ...packet, version: 'v9' } : packet);
     const pending = store.setTarget({ building: 'CKB' });
     expect(store.state.provisional.heatmap).not.toBeNull();
     await pending;
     await tick(); await tick();
     expect(store.state.provisional).toBeNull();
-    // The heatmap is part of the batch's coherence check: retried once, then
-    // reported, and never committed beside rows of another version.
+    // The heatmap is retried once with the batch, then is only unavailable:
+    // never committed beside rows of another version, never blocking them.
     expect(server.calls.filter(u => u.pathname === '/api/heatmap')).toHaveLength(2);
-    expect(store.state.phase).toBe('inconsistent');
-    expect(store.state.confirmed.heatmap).toBeNull();
+    expect(store.state.phase).toBe('success');
+    expect(store.state.confirmed.heatmap).toMatchObject({ building: 'CKB', version: 'v1', data: null, failed: true });
   });
 });
 
@@ -675,8 +676,8 @@ describe('round 2: reopening a room asks the server', () => {
     hold.resolve();
     await pending;
     const asked = server.calls.slice(before).filter(u => u.pathname === '/api/room/schedule');
-    expect(asked.length).toBeGreaterThanOrEqual(1);
-    expect(asked[0].searchParams.get('at')).toBeNull(); // the live minute
+    // The room alone at the minute on screen; its new version sends a full refresh.
+    expect(asked.map(u => u.searchParams.get('at'))).toEqual(['13:00', null]);
     expect(store.state.provisional).toBeNull();
     expect(store.state.phase).toBe('success');
     expect(visible(store.state).detail).toMatchObject(CKB217);
@@ -694,7 +695,7 @@ describe('round 2: reopening a room asks the server', () => {
     expect(store.state.provisional).toBeNull();
     expect(visible(store.state).detail).toBeNull();
     await pending;
-    expect(server.calls.slice(before).map(u => u.pathname)).toEqual(['/api/buildings', '/api/rooms', '/api/rooms/all', '/api/schedule-info', '/api/room/schedule']);
+    expect(server.calls.slice(before).map(u => u.pathname)).toEqual(['/api/room/schedule']);
     expect(visible(store.state).detail.data.occupied_now).toBe(true);
   });
 });
@@ -925,11 +926,25 @@ describe('round 4: opening a panel asks the server for current availability', ()
     expect(ckb(visible(store.state)).find(r => r.room === '217').empty).toBe(false); // not "Until 2:30"
   });
 
-  it('a room opened just after its class starts shows it busy, with the rows to match', async () => {
+  it('a room opened just after its class starts answers at the minute on screen, so the sheet matches the rows', async () => {
     clock = T1430 - 60_000;
     await loaded();
-    clock = T1430 + 20_000;
+    clock = T1430 + 20_000; // the snapshot (2:29) is 80 s old: it still vouches for its minute
     await store.setTarget({ room: { building: 'CKB', room: '217' } });
+    const { confirmed } = store.state;
+    expect(confirmed.context.at).toBe('14:29');
+    expect(confirmed.detail.data.now_min).toBe(14 * 60 + 29);
+    expect(confirmed.detail.data.occupied_now).toBe(false);
+    expect(ckb(confirmed).find(r => r.room === '217').empty).toBe(true);
+  });
+
+  it('a room opened on a snapshot too old to vouch for its minute is a full live refresh: busy, rows to match', async () => {
+    clock = T1430 - 60_000;
+    await loaded();
+    clock = T1430 + 40_000; // 100 s: past FRESH_MS
+    const before = server.calls.length;
+    await store.setTarget({ room: { building: 'CKB', room: '217' } });
+    expect(server.calls.slice(before)).toHaveLength(5);
     const { confirmed } = store.state;
     expect(confirmed.context.at).toBe('14:30');
     expect(confirmed.detail.data.occupied_now).toBe(true);
@@ -974,5 +989,158 @@ describe('round 4: opening a panel asks the server for current availability', ()
     await store.setTarget({ building: 'CKB' });
     expect(server.calls.filter(u => u.pathname === '/api/rooms/all')).toHaveLength(2); // no retry
     expect(store.state.phase).toBe('error');
+  });
+});
+
+describe('round 5: a room open is one request; contradictions roll back at once; the heatmap is optional', () => {
+  const MOVED = version => dataset(version, BASE_ROOMS.map(r => (r.room === '217'
+    ? { ...r, classes: [{ days: [0], start: '12:00', end: '14:30' }] } : r)));
+  const ckb217 = s => s.roster.find(r => r.building === 'CKB' && r.room === '217');
+  const rosterHeld = () => {
+    const hold = deferred();
+    server.hooks.before = u => (u.pathname === '/api/rooms/all' ? hold.promise : undefined);
+    return hold;
+  };
+
+  it('finding 1: an upload contradicts the guess; the sheet shows Loading at once, not "Free until 2:30"', async () => {
+    await loaded();
+    server.data = MOVED('v2'); // the class now runs 12:00-2:30: busy at 1:00
+    const hold = rosterHeld(); // /api/rooms/all delayed
+    const pending = store.setTarget({ room: ROOM });
+    expect(visible(store.state).detail.data.occupied_now).toBe(false); // the guess: "Free until 2:30"
+    await tick(); await tick(); await tick();
+    // The room answer (another version) is in; the refresh's roster is still held.
+    expect(store.state.provisional).toBeNull();
+    expect(visible(store.state).detail).toBeNull(); // Loading…
+    expect(store.state.busy).toBe(true);
+    hold.resolve();
+    await pending;
+    await tick(); await tick();
+    expect(store.state.phase).toBe('success');
+    expect(visible(store.state).detail.data.occupied_now).toBe(true);
+    expect(ckb217(visible(store.state)).empty).toBe(false);
+    expect(store.suspended).toBe(true); // the refresh the contradiction started does not lift it
+  });
+
+  it('finding 1, same version: the contradicting room answer replaces the guess at once, with no roster wait', async () => {
+    await loaded();
+    server.data = MOVED('v1');
+    const before = server.calls.length;
+    await store.setTarget({ room: ROOM });
+    expect(server.calls.slice(before).map(u => u.pathname)).toEqual(['/api/room/schedule']);
+    expect(store.state.provisional).toBeNull();
+    expect(visible(store.state).detail.data.occupied_now).toBe(true);
+    expect(store.suspended).toBe(true);
+    expect(engine.refetches).toBe(1); // invariant 4
+  });
+
+  it('a contradiction in a full batch rolls the whole guess back before the batch finishes', async () => {
+    await loaded();
+    server.data = MOVED('v1');
+    const hold = rosterHeld();
+    const pending = store.setTarget({ building: 'CKB' });
+    expect(store.state.provisional?.heatmap?.data).toBeTruthy();
+    expect(ckb217(visible(store.state)).empty).toBe(true);
+    await tick(); await tick(); await tick();
+    expect(store.state.provisional).toBeNull(); // /api/rooms disagreed; the roster is still held
+    expect(visible(store.state).heatmap).toBeNull(); // Loading the week…
+    hold.resolve();
+    await pending;
+    expect(store.state.phase).toBe('success');
+    expect(ckb217(store.state.confirmed).empty).toBe(false);
+    expect(store.suspended).toBe(true);
+  });
+
+  it('finding 2: a roster 503 of the same version does not break a room open', async () => {
+    await loaded();
+    server.hooks.before = u => {
+      if (u.pathname === '/api/rooms/all') throw Object.assign(failWith('error', 503), { packet: { version: 'v1', cache: 'network', context: null } });
+      return undefined;
+    };
+    const before = server.calls.length;
+    await store.setTarget({ room: ROOM });
+    expect(server.calls.slice(before).map(u => u.pathname)).toEqual(['/api/room/schedule']);
+    expect(store.state.phase).toBe('success');
+    expect(store.state.error).toBe('');
+    expect(visible(store.state).detail.data.room).toBe('217');
+  });
+
+  it('opens a room with one request even if the open building has no weekly schedule', async () => {
+    await loaded();
+    server.hooks.before = u => { if (u.pathname === '/api/heatmap') throw failWith('error', 503); };
+    await store.setTarget({ building: 'CKB' });
+    const { heatmap } = store.state.confirmed;
+    expect(heatmap.failed).toBe(true);
+    const before = server.calls.length;
+    await store.setTarget({ room: ROOM });
+    expect(server.calls.slice(before).map(u => u.pathname)).toEqual(['/api/room/schedule']);
+    expect(store.state.confirmed.heatmap).toBe(heatmap);
+  });
+
+  it('pins the displayed minute even when the preview specifies only a day', async () => {
+    await loaded();
+    await store.setTarget({ query: { ...LIVE, day: 'Monday' } });
+    clock += 60_000;
+    const before = server.calls.length;
+    await store.setTarget({ room: ROOM });
+    const asked = server.calls.slice(before);
+    expect(asked.map(u => u.pathname)).toEqual(['/api/room/schedule']);
+    expect(asked[0].searchParams.get('at')).toBe('13:00');
+    expect(store.state.confirmed.detail.data.now_min).toBe(780);
+  });
+
+  it('a pinned response with the wrong context rolls back the guess and distrusts its engine copy', async () => {
+    await loaded();
+    server.hooks.after = (u, packet) => (u.pathname === '/api/room/schedule' && u.searchParams.has('at')
+      ? { ...packet, context: { ...packet.context, at: '13:01' } } : packet);
+    const hold = rosterHeld();
+    const pending = store.setTarget({ room: ROOM });
+    expect(store.state.provisional?.detail).toBeTruthy();
+    try {
+      await tick();
+      expect(store.state.provisional).toBeNull();
+      expect(visible(store.state).detail).toBeNull();
+      expect(engine.refetches).toBe(1);
+    } finally {
+      hold.resolve();
+      await pending;
+    }
+    expect(store.state.phase).toBe('success');
+    expect(store.suspended).toBe(true);
+  });
+
+  it('a room open whose own request fails falls back to a full refresh; if that fails, Schedule unavailable', async () => {
+    await loaded();
+    server.hooks.before = u => { if (u.pathname === '/api/room/schedule') throw failWith('error', 503); };
+    const before = server.calls.length;
+    await store.setTarget({ room: ROOM });
+    await tick();
+    expect(server.calls.slice(before).map(u => u.pathname)).toEqual(
+      ['/api/room/schedule', '/api/buildings', '/api/rooms', '/api/rooms/all', '/api/schedule-info', '/api/room/schedule']);
+    expect(store.state.phase).toBe('error');
+    expect(visible(store.state).detail).toBeNull();
+  });
+
+  it('finding 3: a heatmap stuck on the old version does not hold back fresh availability', async () => {
+    await loaded();
+    const old = Engine.answer(Engine.build(server.data), '/api/heatmap', new URLSearchParams({ building: 'CKB' }), server.clock()).data;
+    server.data = MOVED('v2');
+    server.hooks.after = (u, packet) => (u.pathname === '/api/heatmap' ? { ...packet, version: 'v1', data: old } : packet);
+    await store.setTarget({ building: 'CKB' });
+    await tick(); await tick();
+    const { confirmed, phase } = store.state;
+    expect(server.calls.filter(u => u.pathname === '/api/heatmap')).toHaveLength(2); // retried once
+    expect(phase).toBe('success');
+    expect(confirmed.version).toBe('v2');
+    expect(ckb217(confirmed).empty).toBe(false); // "In use", not "Until 2:30"
+    expect(confirmed.heatmap).toMatchObject({ building: 'CKB', data: null, failed: true });
+  });
+
+  it('finding 4: a malformed heatmap of the right version is only unavailable', async () => {
+    await loaded();
+    server.hooks.after = (u, packet) => (u.pathname === '/api/heatmap' ? { ...packet, data: { error: 'boom' } } : packet);
+    await store.setTarget({ building: 'CKB' });
+    expect(store.state.phase).toBe('success');
+    expect(store.state.confirmed.heatmap).toMatchObject({ building: 'CKB', data: null, failed: true });
   });
 });

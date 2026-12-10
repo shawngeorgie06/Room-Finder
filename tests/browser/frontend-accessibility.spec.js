@@ -72,6 +72,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await expect(panel.locator('[data-floor-head]').first()).toContainText('Ground floor');
     await expect(panel).toContainText('Floor 1');
     await expect(panel).toContainText('Floor 2');
+    await settled(panel);
     const overflowing = await panel.locator('button[data-room]').evaluateAll(buttons => buttons.filter(btn => {
       const range = document.createRange();
       range.selectNodeContents(btn.lastElementChild);
@@ -116,6 +117,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await expect(list(page)).toContainText('217');
     await page.screenshot({ animations: 'disabled', path: info.outputPath(`filters-applied-${viewport.width}.png`) });
     await tapRoom(page, 'CKB', '217');
+    await settled(roomSheet(page));
     const box = await roomSheet(page).boundingBox();
     expect(box.width).toBeLessThanOrEqual(Math.min(480, viewport.width));
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -239,6 +241,7 @@ test('phone room sheet: one-line title, 44px tools in a row, the answer before t
   await tapRoom(page, 'CKB', 'G-08');
   const sheet = roomSheet(page);
   await expect(sheet.locator('#room-status')).toContainText('Free until 4:00');
+  await settled(sheet);
   expect((await sheet.locator('#room-title').boundingBox()).height).toBeLessThan(40);
   const tools = await sheet.locator('.tools button').evaluateAll(els => els.map(e => e.getBoundingClientRect().toJSON()));
   expect(tools).toHaveLength(3);
@@ -251,7 +254,6 @@ test('phone room sheet: one-line title, 44px tools in a row, the answer before t
   expect(order[0]).toBeLessThan(order[1]);
   expect(order[1]).toBeLessThan(order[2]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await settled(sheet);
   const box = await sheet.boundingBox();
   expect(box.y + box.height).toBeLessThanOrEqual(844 + 1);
   expect(Math.round(box.width)).toBe(390);

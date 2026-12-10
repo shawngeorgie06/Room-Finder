@@ -1,5 +1,5 @@
 const { test, expect, FIXED_NOW } = require('./fixtures');
-const { FETCHED, rooms, detail, contract, headersFor, status, list, roomRow, roomSheet, buildingPanel, filterSheet, finder, ready, tapRoom } = require('./helpers');
+const { FETCHED, rooms, detail, contract, headersFor, status, list, roomRow, roomSheet, buildingPanel, filterSheet, finder, ready, tapRoom, settled } = require('./helpers');
 
 const statusText = page => page.locator('#data-status-text');
 const whenBar = page => page.locator('#data-status .moment');
@@ -131,16 +131,14 @@ test('tapping a room asks for the current availability with that room and opens 
   const before = calls.length;
   await tapRoom(page, 'CKB', '217');
   await expect(page.locator('#room-classes')).toContainText('C4');
-  // Like a refresh: the roster, buildings and room together, at the live minute,
-  // checked as one batch so the sheet never mixes two moments.
-  expect(calls.slice(before).map(u => u.pathname).sort()).toEqual(
-    ['/api/buildings', '/api/room/schedule', '/api/rooms', '/api/rooms/all', '/api/schedule-info']);
-  expect(calls.slice(before).every(u => !u.searchParams.get('at'))).toBe(true);
+  expect(calls.slice(before).map(u => u.pathname)).toEqual(['/api/room/schedule']);
+  expect(calls[before].searchParams.get('at')).toBe('13:00');
   const marker = page.locator('#room-classes [data-now-marker]');
   await expect(marker).toHaveText('Now · 1:00 PM');
   expect(await marker.evaluate(el => el.nextElementSibling.textContent)).toContain('C4');
   await expect(page.locator('#room-classes [data-past]')).toHaveCount(4);
   await expect(page.locator('#room-classes')).not.toHaveJSProperty('scrollTop', 0);
+  await settled(roomSheet(page));
   const [scroller, current] = await Promise.all([page.locator('#room-classes').boundingBox(),
     page.locator('#room-classes li', { hasText: 'C4' }).boundingBox()]);
   expect(current.y).toBeGreaterThanOrEqual(scroller.y);
@@ -148,7 +146,7 @@ test('tapping a room asks for the current availability with that room and opens 
   // A periodic refresh re-renders the room without moving the reader.
   await page.locator('#room-classes').evaluate(el => { el.scrollTop = 0; });
   await reconnect(page);
-  await expect.poll(() => countOf(calls, '/api/rooms/all')).toBe(3);
+  await expect.poll(() => countOf(calls, '/api/rooms/all')).toBe(2);
   await expect(page.locator('#room-classes')).toHaveJSProperty('scrollTop', 0);
 });
 
