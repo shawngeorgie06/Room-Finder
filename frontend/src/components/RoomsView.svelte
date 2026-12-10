@@ -19,7 +19,8 @@
     announce(on ? 'Showing saved rooms.' : 'Showing free rooms.');
   }
   async function share() {
-    await copyText(location.href);
+    // On failure copyText has already offered the link to copy by hand.
+    if (!(await copyText(location.href))) return;
     copied = true;
     announce('Link copied.');
     setTimeout(() => (copied = false), 2000);
