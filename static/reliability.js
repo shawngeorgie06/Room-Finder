@@ -102,7 +102,10 @@
         let filename = /filename="([^"]+)"/i.exec(disposition)?.[1] || /filename=([^;]+)/i.exec(disposition)?.[1] || '';
         if (encodedName) { try { filename = decodeURIComponent(encodedName); } catch (_) { /* use plain filename */ } }
         filename = filename.replace(/\\/g,'/').split('/').pop().replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,255);
-        return { data, filename, fetchedAt, cache, version: get('X-Schedule-Version'),
+        // Server clock in ms, only from a live response: a replay's header is as old as the copy.
+        const rawServerTime = Number(get('X-Server-Time'));
+        const serverTime = cache === 'network' && Number.isFinite(rawServerTime) && rawServerTime > 0 ? rawServerTime : null;
+        return { data, filename, fetchedAt, cache, serverTime, receivedAt: Date.now(), version: get('X-Schedule-Version'),
           context: day && at && timezone && preview !== null ? { day, at, timezone, preview: preview === '1' } : null };
       })()]);
     } catch (error) {

@@ -1,0 +1,346 @@
+import { describe, it, expect, beforeEach } from 'vitest';
+import { createStore, visible, canonical, FRESH_MS } from '../src/lib/store.js';
+import { BASE_ROOMS, NOW, dataset, deferred, engineFor, fakeServer, tick } from './helpers.js';
+
+const LIVE = Object.freeze({ day: '', at: '', for: 0, until: '', building: '' });
+const PREVIEW = Object.freeze({ day: 'Monday', at: '15:00', for: 0, until: '', building: '' });
+const rooms = snapshot => snapshot.rooms.map(r => `${r.building} ${r.room}`).sort();
+
+let clock, server, engine, online, store;
+function make({ engineData = server.data } = {}) {
+  engine = engineFor(engineData);
+  store = createStore({ request: server.request, engine, now: () => clock, online: () => online, query: LIVE });
+  return store;
+}
+async function loaded() {
+  make();
+  await store.setTarget({});
+  expect(store.state.phase).toBe('success');
+  return store;
+}
+
+beforeEach(() => {
+  clock = NOW;
+  online = true;
+  server = fakeServer(dataset('v1', BASE_ROOMS), { now: () => clock, serverNow: () => clock });
+});
+
+describe('canonical JSON', () => {
+  it('ignores key order but not values or array order', () => {
+    expect(canonical({ b: 1, a: [1, { d: 2, c: 3 }] })).toBe(canonical({ a: [1, { c: 3, d: 2 }], b: 1 }));
+    expect(canonical({ a: [1, 2] })).not.toBe(canonical({ a: [2, 1] }));
+    expect(canonical({ a: null })).not.toBe(canonical({ a: 0 }));
+  });
+});
+
+describe('first load', () => {
+  it('commits the server answer with no local layer and learns the server clock', async () => {
+    make();
+    const pending = store.setTarget({});
+    expect(store.state.provisional).toBeNull();
+    expect(store.state.phase).toBe('loading');
+    await pending;
+    const { confirmed, provisional, phase, offset } = store.state;
+    expect(provisional).toBeNull();
+    expect(phase).toBe('success');
+    expect(offset).toBe(0);
+    expect(confirmed.version).toBe('v1');
+    expect(confirmed.context).toMatchObject({ day: 'Monday', at: '13:00', preview: false });
+    expect(rooms(confirmed)).toEqual(['CAB 2020', 'CKB 217', 'CKB G-08']);
+    expect(engine.wanted).toContain('v1');
+  });
+});
+
+describe('local answers', () => {
+  it('answer a filter change at once, then promote on agreement keeping object identity', async () => {
+    await loaded();
+    const hold = deferred();
+    server.hooks.before = () => hold.promise;
+    const pending = store.setTarget({ query: PREVIEW });
+    const local = store.state.provisional;
+    expect(local).not.toBeNull();
+    expect(visible(store.state)).toBe(local);
+    expect(local.context).toMatchObject({ day: 'Monday', at: '15:00', preview: true });
+    expect(rooms(local)).toEqual(['CAB 2020', 'CKB G-08', 'FMH 101']);
+    hold.resolve();
+    await pending;
+    const { confirmed, provisional } = store.state;
+    expect(provisional).toBeNull();
+    for (const panel of ['rooms', 'roster', 'buildings']) expect(confirmed[panel]).toBe(local[panel]);
+    expect(confirmed.local).toBe(false);
+    expect(confirmed.query).toEqual(PREVIEW);
+  });
+
+  it('a room tap answers the detail pinned to the confirmed minute and confirms only that room', async () => {
+    await loaded();
+    const before = server.calls.length;
+    const pending = store.setTarget({ room: { building: 'FMH', room: '101' } });
+    const local = store.state.provisional;
+    expect(local.detail).toMatchObject({ building: 'FMH', room: '101' });
+    expect(local.detail.data.occupied_now).toBe(true);
+    expect(local.rooms).toBe(store.state.confirmed.rooms);
+    await pending;
+    const asked = server.calls.slice(before);
+    expect(asked.map(u => u.pathname)).toEqual(['/api/room/schedule']);
+    expect(asked[0].searchParams.get('day')).toBe('Monday');
+    expect(asked[0].searchParams.get('at')).toBe('13:00');
+    expect(store.state.confirmed.detail).toBe(local.detail);
+  });
+
+  it('opening a building answers its heatmap locally and confirms it', async () => {
+    await loaded();
+    const pending = store.setTarget({ building: 'CKB' });
+    expect(store.state.provisional.heatmap).toMatchObject({ building: 'CKB', version: 'v1' });
+    await pending;
+    expect(store.state.confirmed.heatmap.data.total_rooms).toBe(2);
+  });
+
+  it('closing a sheet asks nothing and keeps the confirmed snapshot', async () => {
+    await loaded();
+    await store.setTarget({ room: { building: 'CKB', room: '217' } });
+    const before = server.calls.length;
+    const confirmed = store.state.confirmed;
+    await store.setTarget({ room: null });
+    expect(server.calls.length).toBe(before);
+    expect(store.state.confirmed).toBe(confirmed);
+  });
+});
+
+describe('the provisional layer is dropped atomically', () => {
+  it('when the server disagrees, its answer replaces every disagreeing panel', async () => {
+    await loaded();
+    server.data = dataset('v1', BASE_ROOMS.map(r => r.room === '2020'
+      ? { ...r, classes: [{ days: [0], start: '14:00', end: '16:00' }] } : r));
+    const pending = store.setTarget({ query: PREVIEW });
+    expect(rooms(store.state.provisional)).toContain('CAB 2020');
+    await pending;
+    expect(store.state.provisional).toBeNull();
+    expect(rooms(store.state.confirmed)).not.toContain('CAB 2020');
+  });
+
+  it('when the server rejects the request', async () => {
+    await loaded();
+    const before = store.state.confirmed;
+    server.hooks.before = () => { throw Object.assign(new Error('ended'), { kind: 'window-ended', status: 400 }); };
+    const pending = store.setTarget({ query: PREVIEW });
+    expect(store.state.provisional).not.toBeNull();
+    await pending;
+    expect(store.state.provisional).toBeNull();
+    expect(store.state.confirmed).toBe(before);
+    expect(store.state.phase).toBe('window-ended');
+  });
+
+  it('when confirmation fails with a 503', async () => {
+    await loaded();
+    const before = store.state.confirmed;
+    server.hooks.before = u => { if (u.pathname === '/api/room/schedule') throw Object.assign(new Error('down'), { kind: 'error', status: 503 }); };
+    const pending = store.setTarget({ room: { building: 'CKB', room: '217' } });
+    expect(store.state.provisional.detail.data).not.toBeNull();
+    await pending;
+    expect(store.state.provisional).toBeNull();
+    expect(store.state.confirmed).toBe(before);
+    expect(store.state.phase).toBe('error');
+    expect(visible(store.state).detail).toBeNull();
+  });
+
+  it('when a newer request supersedes the pending confirmation', async () => {
+    await loaded();
+    const first = deferred();
+    server.hooks.before = u => (u.searchParams.get('at') === '15:00' ? first.promise : null);
+    const older = store.setTarget({ query: PREVIEW });
+    const olderLocal = store.state.provisional;
+    expect(olderLocal.query.at).toBe('15:00');
+    const newer = store.setTarget({ query: { ...PREVIEW, at: '09:30' } });
+    expect(store.state.provisional).not.toBe(olderLocal);
+    expect(store.state.provisional.query.at).toBe('09:30');
+    await newer;
+    first.resolve();
+    await older;
+    expect(store.state.provisional).toBeNull();
+    expect(store.state.confirmed.query.at).toBe('09:30');
+  });
+
+  it('when a plain refresh supersedes a pending room confirmation', async () => {
+    await loaded();
+    const hold = deferred();
+    server.hooks.before = u => (u.pathname === '/api/room/schedule' ? hold.promise : null);
+    store.setTarget({ room: { building: 'CKB', room: '217' } });
+    const roomLocal = store.state.provisional;
+    expect(roomLocal.detail).not.toBeNull();
+    server.hooks.before = null;
+    const refresh = store.refresh();
+    expect(store.state.provisional).not.toBe(roomLocal);
+    await refresh;
+    hold.resolve();
+    await tick();
+    expect(store.state.provisional).toBeNull();
+    expect(store.state.confirmed.detail.data.room).toBe('217');
+  });
+
+  it('when the browser goes offline mid-confirmation', async () => {
+    await loaded();
+    const hold = deferred();
+    server.hooks.before = () => hold.promise;
+    const before = store.state.confirmed;
+    const pending = store.setTarget({ query: PREVIEW });
+    expect(store.state.provisional).not.toBeNull();
+    online = false;
+    store.goOffline();
+    expect(store.state.provisional).toBeNull();
+    expect(visible(store.state)).toBe(before);
+    expect(store.state.phase).toBe('offline');
+    hold.reject(Object.assign(new Error('Could not reach the server.'), { kind: 'offline' }));
+    await pending;
+    expect(store.state.provisional).toBeNull();
+    expect(store.state.confirmed).toBe(before);
+  });
+
+  it('when a room answer comes from another schedule version, and the stale engine is not trusted again', async () => {
+    await loaded();
+    server.data = dataset('v2', BASE_ROOMS.filter(r => r.room !== '217'));
+    let resolveFull;
+    const fullDone = new Promise(resolve => { resolveFull = resolve; });
+    server.hooks.after = (u, packet) => { if (u.pathname === '/api/schedule-info') resolveFull(); return packet; };
+    const pending = store.setTarget({ room: { building: 'CKB', room: '217' } });
+    expect(store.state.provisional.detail.data).not.toBeNull();
+    await pending;
+    await fullDone;
+    await tick();
+    expect(store.state.provisional).toBeNull();
+    expect(store.state.confirmed.version).toBe('v2');
+    expect(store.state.confirmed.detail).toMatchObject({ building: 'CKB', room: '217', data: null });
+    // Engine still holds v1: no local answers until it catches up.
+    expect(store.localAllowed()).toBe(false);
+    expect(engine.wanted).toContain('v2');
+    engine.swap(server.data);
+    expect(store.localAllowed()).toBe(true);
+  });
+
+  it('when a heatmap comes from another schedule version', async () => {
+    await loaded();
+    server.hooks.after = (u, packet) => (u.pathname === '/api/heatmap' && !server.switched ? { ...packet, version: 'v9' } : packet);
+    const pending = store.setTarget({ building: 'CKB' });
+    expect(store.state.provisional.heatmap).not.toBeNull();
+    await pending;
+    await tick(); await tick();
+    expect(store.state.provisional).toBeNull();
+    // The follow-up full refresh rejects the mismatched heatmap rather than show it.
+    expect(store.state.confirmed.heatmap).toMatchObject({ building: 'CKB', data: null });
+    expect(server.calls.some(u => u.pathname === '/api/rooms/all' && server.calls.indexOf(u) > 3)).toBe(true);
+  });
+});
+
+describe('the local-answer gate', () => {
+  it('refuses a snapshot older than 90 s', async () => {
+    await loaded();
+    clock = NOW + FRESH_MS + 1;
+    store.setTarget({ query: PREVIEW });
+    expect(store.state.provisional).toBeNull();
+  });
+
+  it('refuses when the engine copy is another version or missing', async () => {
+    make({ engineData: dataset('v0', BASE_ROOMS) });
+    await store.setTarget({});
+    store.setTarget({ query: PREVIEW });
+    expect(store.state.provisional).toBeNull();
+    make({ engineData: null });
+    await store.setTarget({});
+    store.setTarget({ query: PREVIEW });
+    expect(store.state.provisional).toBeNull();
+  });
+
+  it('refuses without a known server clock', async () => {
+    server.hooks.after = (u, packet) => ({ ...packet, serverTime: null });
+    await loaded();
+    expect(store.state.offset).toBeNull();
+    store.setTarget({ query: PREVIEW });
+    expect(store.state.provisional).toBeNull();
+  });
+
+  it('refuses while the browser is offline', async () => {
+    await loaded();
+    online = false;
+    store.setTarget({ query: PREVIEW });
+    expect(store.state.provisional).toBeNull();
+  });
+
+  it('refuses on top of an offline replay', async () => {
+    server.hooks.after = (u, packet) => ({ ...packet, cache: 'offline', serverTime: null });
+    make();
+    await store.setTarget({});
+    expect(store.state.confirmed.offline).toBe(true);
+    expect(store.state.phase).toBe('offline');
+    store.setTarget({ query: PREVIEW });
+    expect(store.state.provisional).toBeNull();
+  });
+
+  it('uses the server clock, not the device clock, for a live local answer', async () => {
+    await loaded();
+    // The device runs two hours fast; the server is still at 13:00.
+    store.setTarget({});
+    const offset = store.state.offset;
+    expect(offset).toBe(0);
+    clock = NOW + 2 * 3600_000;
+    server.hooks.after = (u, packet) => ({ ...packet, serverTime: NOW, receivedAt: clock });
+    await store.refresh();
+    expect(store.state.offset).toBe(-2 * 3600_000);
+    clock = NOW + 2 * 3600_000 + 1000;
+    store.setTarget({ query: { ...LIVE, for: 30 } });
+    expect(store.state.provisional?.context).toMatchObject({ at: '13:00', preview: false });
+  });
+});
+
+describe('ended windows are decided by the server', () => {
+  it('a window that has ended on the device clock is still sent to the server', async () => {
+    await loaded();
+    server.fixedServerNow = NOW;
+    clock = NOW + 3 * 3600_000; // device thinks it is 16:00; the server says 13:00
+    const ask = store.setTarget({ query: { ...LIVE, until: '14:00' } });
+    expect(store.state.phase).not.toBe('window-ended');
+    await ask;
+    expect(store.state.phase).toBe('success');
+    expect(store.state.confirmed.query.until).toBe('14:00');
+  });
+
+  it('an engine rejection never becomes a local answer', async () => {
+    await loaded();
+    // Server clock 15:00 per the offset, but the server itself still accepts 14:00.
+    server.hooks.after = (u, packet) => ({ ...packet, serverTime: NOW + 2 * 3600_000, receivedAt: clock });
+    await store.refresh();
+    server.hooks.after = null;
+    const pending = store.setTarget({ query: { ...LIVE, until: '14:00' } });
+    expect(store.state.provisional).toBeNull();
+    await pending;
+    expect(store.state.phase).toBe('success');
+  });
+
+  it('only rejects locally what any server clock would reject', async () => {
+    await loaded();
+    await store.setTarget({ query: { ...LIVE, at: '14:00', until: '13:00' } });
+    expect(store.state.phase).toBe('invalid');
+    await store.setTarget({ query: { ...LIVE, until: '00:00' } });
+    expect(store.state.phase).toBe('window-ended');
+  });
+});
+
+describe('coherence', () => {
+  it('retries a mixed-version answer once, then reports it without publishing', async () => {
+    make();
+    server.hooks.after = (u, packet) => (u.pathname === '/api/rooms/all' ? { ...packet, version: 'other' } : packet);
+    await store.setTarget({});
+    expect(store.state.phase).toBe('inconsistent');
+    expect(store.state.confirmed).toBeNull();
+    expect(server.calls.filter(u => u.pathname === '/api/rooms/all')).toHaveLength(2);
+  });
+
+  it('a late answer from an older generation never commits', async () => {
+    await loaded();
+    const hold = deferred();
+    server.hooks.before = u => (u.searchParams.get('at') === '09:00' ? hold.promise : null);
+    const older = store.setTarget({ query: { ...PREVIEW, at: '09:00' } });
+    await store.setTarget({ query: PREVIEW });
+    hold.resolve();
+    await older;
+    expect(store.state.confirmed.query.at).toBe('15:00');
+  });
+});
