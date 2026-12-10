@@ -1,6 +1,6 @@
 const { test, expect } = require('./fixtures');
 const { readFileSync } = require('node:fs');
-const { writeFile } = require('node:fs/promises');
+const { writeFile, rm } = require('node:fs/promises');
 const path = require('node:path');
 
 const workerSource = readFileSync(path.join(__dirname, '../../static/sw.js'), 'utf8');
@@ -333,3 +333,35 @@ function vmPrecache() {
   const list = workerSource.match(/const PRECACHE = \[([\s\S]*?)\];/)[1];
   return [...list.matchAll(/'([^']+)'/g)].map(m => m[1]);
 }
+
+// master's v15 worker, before the Svelte build: it keeps the home page for
+// offline use but knows nothing of the hashed /static/app/ bundle.
+const preSvelteWorker = readFileSync(path.join(__dirname, 'legacy-sw-v15.js'), 'utf8');
+
+test('upgrading from the pre-Svelte worker offline never strands the page on "Loading rooms…"', async ({ page, context, appURL, server }) => {
+  // Until the deploy reaches this browser, the server still hands out the old worker.
+  const override = path.join(server.directory, 'sw-override.js');
+  await writeFile(override, preSvelteWorker);
+  await page.goto(appURL);
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) {
+      await new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }));
+    }
+  });
+  const oldCache = preSvelteWorker.match(/CACHE_VERSION\s*=\s*'([^']+)'/)[1];
+  // Online, the old worker keeps the new page (but knows nothing of its bundle).
+  await page.reload();
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  expect(await page.evaluate(async () => (await caches.keys()).filter(k => k.startsWith('room-finder-')))).toEqual([oldCache]);
+  // Offline, before the new worker arrives: the page comes from the old cache, its bundle cannot.
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.getByRole('alert')).toContainText('needs a connection');
+  await expect(page.getByText('Loading rooms…')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Reload' })).toBeVisible();
+  // Back online (and the deploy complete), the update finishes by itself.
+  await rm(override);
+  await context.setOffline(false);
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success', { timeout: 10_000 });
+});

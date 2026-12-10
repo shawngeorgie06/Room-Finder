@@ -198,7 +198,7 @@ test('phone filter sheet: 44px targets, focus in, Apply, Reset and Escape, focus
   const tb = await trigger.boundingBox();
   expect(tb.x).toBeGreaterThanOrEqual(0);
   expect(tb.x + tb.width).toBeLessThanOrEqual(390);
-  expect(tb.height).toBeGreaterThanOrEqual(36);
+  expect(tb.height).toBeGreaterThanOrEqual(44);
   const summary = page.locator('#data-status .moment');
   expect((await summary.boundingBox()).height).toBeGreaterThanOrEqual(44);
   await trigger.click();

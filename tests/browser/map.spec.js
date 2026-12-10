@@ -378,4 +378,69 @@ test.describe('app map view', () => {
     await preview.click();
     await expect(page).toHaveURL(/view=map/);
   });
+  test('says which moment the counts are for, and a failed first load offers Retry', async ({ page, appURL }) => {
+    await page.route('https://tile.openstreetmap.org/**', tiles);
+    await page.goto(`${appURL}/?view=map&day=Tuesday&at=13:00`);
+    const when = page.locator('#data-status');
+    await expect(when.locator('.moment')).toContainText('Planning for Tuesday 1:00 PM');
+    await expect(page.locator('.map-wrap .map-label').first()).toBeVisible();
+    // Live: the same treatment, and a failure is said and retried, never "Loading" forever.
+    let failing = true;
+    await page.route('**/api/rooms/all*', route => (failing ? route.fulfill({ status: 503, json: { error: 'down' } }) : route.fallback()));
+    await page.goto(`${appURL}/?view=map`);
+    await expect(when).toHaveAttribute('data-state', 'error');
+    const list = page.getByRole('region', { name: 'Building list' });
+    await expect(list).not.toContainText('Loading buildings');
+    failing = false;
+    await when.getByRole('button', { name: 'Retry' }).click();
+    await expect(when).toHaveAttribute('data-state', 'success');
+    await expect(when.locator('.moment')).toContainText('Now Monday 1:00 PM');
+    await expect(list.getByRole('button', { name: /CKB/ })).toBeVisible();
+  });
+});
+
+test.describe('app map view with neighbouring buildings', () => {
+  test.use({ fixtureSchedule: [[
+    { building: 'CKB', room: '217', days: [0], time_start: '14:30', time_end: '15:30', capacity: 30, course: 'TEST 101', title: 'A', instructor: 'T', term: 202690 },
+    { building: 'FMH', room: '101', days: [0], time_start: '12:30', time_end: '14:00', capacity: 45, course: 'TEST 103', title: 'B', instructor: 'T', term: 202690 },
+    { building: 'TIER', room: '106', days: [0], time_start: '09:00', time_end: '10:00', capacity: 40, course: 'TEST 105', title: 'C', instructor: 'T', term: 202690 },
+    { building: 'CAB', room: '2020', days: [0], time_start: '09:00', time_end: '10:00', capacity: 60, course: 'TEST 102', title: 'D', instructor: 'T', term: 202690 },
+    // "Guttenberg Information Technologies Center": a name long enough to push a phone layout sideways.
+    { building: 'GITC', room: '1100', days: [0], time_start: '09:00', time_end: '10:00', capacity: 60, course: 'TEST 106', title: 'E', instructor: 'T', term: 202690 },
+  ], { option: true }] });
+
+  async function labelOverlaps(page) {
+    return page.locator('.map-wrap').evaluate(wrap => {
+      const shown = [...wrap.querySelectorAll('.map-label')].filter(el => getComputedStyle(el).visibility !== 'hidden' && el.getClientRects().length)
+        .map(el => ({ text: el.textContent, r: el.getBoundingClientRect() }));
+      const hits = [];
+      for (let i = 0; i < shown.length; i++) for (let j = i + 1; j < shown.length; j++) {
+        const a = shown[i].r, b = shown[j].r;
+        if (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) hits.push(`${shown[i].text} / ${shown[j].text}`);
+      }
+      return { hits, count: shown.length };
+    });
+  }
+
+  for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
+    test(`labels never overlap and the page never scrolls sideways at ${viewport.width}px, with failed tiles, in both themes`, async ({ page, appURL }) => {
+      await page.setViewportSize(viewport);
+      await page.route('https://tile.openstreetmap.org/**', route => route.fulfill({ status: 403, body: 'Denied' }));
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme });
+        await page.goto(`${appURL}/?view=map`);
+        await expect(page.locator('[data-map-state]')).toHaveAttribute('data-map-state', 'base-error');
+        await expect(page.locator('.map-wrap .map-label').first()).toBeVisible();
+        await page.waitForTimeout(100);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+        const { hits, count } = await labelOverlaps(page);
+        expect(hits).toEqual([]);
+        expect(count).toBeGreaterThanOrEqual(3);
+        // Zooming out crowds them more; still no overlap.
+        await page.locator('.leaflet-control-zoom-out').click();
+        await page.waitForTimeout(400);
+        expect((await labelOverlaps(page)).hits).toEqual([]);
+      }
+    });
+  }
 });

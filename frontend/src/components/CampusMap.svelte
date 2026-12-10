@@ -15,10 +15,33 @@
   const DOT = { free: '--free-dot', soon: '--soon-dot', busy: '--busy-dot', unknown: '--unknown-dot' };
   const cssVar = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || '#888';
 
+  let labels = [];
+
+  // Neighbouring buildings (FMH and TIER) would print their labels on top of
+  // each other. Place labels most-free first; one that would overlap a placed
+  // label tries below, right and left of its dot, and is hidden if none fit
+  // (the dot stays, and the building list says the same thing).
+  const PLACES = ['above', 'below', 'right', 'left'];
+  function declutter() {
+    const placed = [];
+    const hits = r => placed.some(p => r.left < p.right && p.left < r.right && r.top < p.bottom && p.top < r.bottom);
+    for (const { el } of labels) {
+      el.style.visibility = '';
+      let fit = false;
+      for (const place of PLACES) {
+        el.dataset.place = place;
+        const r = el.getBoundingClientRect();
+        if (!hits(r)) { placed.push(r); fit = true; break; }
+      }
+      if (!fit) { el.dataset.place = 'above'; el.style.visibility = 'hidden'; }
+    }
+  }
+
   function draw(list) {
     if (!map || !L) return;
     layer?.remove();
     layer = L.layerGroup().addTo(map);
+    labels = [];
     for (const b of list) {
       const point = buildingPoint(b.building_metadata);
       if (!point) continue;
@@ -31,8 +54,11 @@
       label.className = 'map-label';
       label.textContent = `${b.building} · ${b.empty_rooms} free`;
       L.marker(point, { icon: L.divIcon({ html: label, className: '', iconSize: [0, 0] }), interactive: false, keyboard: false }).addTo(layer);
+      labels.push({ el: label, free: b.empty_rooms ?? 0, code: b.building });
       if (interactive) marker.on('click', () => onselect(b));
     }
+    labels.sort((a, b) => b.free - a.free || a.code.localeCompare(b.code));
+    declutter();
   }
 
   onMount(() => {
@@ -58,6 +84,7 @@
         },
       });
       draw(buildings);
+      map.on('zoomend resize', declutter);
     }).catch(() => { failed = true; onstatus({ state: 'unavailable', message: 'Map unavailable. Use the building list to find rooms.', fallback: true }); });
     return () => { cancelled = true; adapter?.destroy(); map?.remove(); map = null; };
   });

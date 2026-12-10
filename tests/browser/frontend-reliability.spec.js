@@ -102,6 +102,20 @@ test('refresh updates the list, building tiles, open room and search without dro
   await expect(list(page)).toContainText('In use until 3:00');
   await page.getByRole('combobox', { name: 'Search rooms and buildings' }).first().fill('217');
   await expect(page.getByRole('listbox', { name: 'Search suggestions' })).toContainText('In use until 3:00');
+  // An open Finder follows the refresh too.
+  await page.keyboard.press('Escape');
+  occupied = false;
+  await reconnect(page);
+  await expect(list(page)).toContainText('Free until 2:30');
+  await page.getByRole('button', { name: 'Buildings', exact: true }).first().click();
+  await page.getByRole('button', { name: /^Find a free room/ }).click();
+  await expect(finder(page)).toContainText('217');
+  occupied = true;
+  const finderBefore = countOf(calls, '/api/rooms/all');
+  await reconnect(page);
+  await expect.poll(() => countOf(calls, '/api/rooms/all')).toBeGreaterThan(finderBefore);
+  await expect(finder(page)).toBeVisible();
+  await expect(finder(page)).not.toContainText('217');
 });
 
 test('tapping a room asks only for that room and opens scrolled to the selected time', async ({ page, appURL }) => {

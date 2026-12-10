@@ -23,7 +23,7 @@
   const name = $derived(target ? buildingName(target.building) : '');
   let copied = $state(false);
   let scroller = $state();
-  let scrolledFor = '';
+  let positioned = null; // the scroller element already opened at the selected time
 
   const next = $derived.by(() => {
     if (!data) return '';
@@ -41,11 +41,12 @@
     return '';
   });
 
-  // Open on the selected time once per room; later refreshes never move the reader.
+  // Open each class list at the selected time once; later refreshes never move
+  // the reader. Keyed on the element: a list rebuilt after a rollback (a failed
+  // confirmation, then Retry) is a new list and opens at the time again.
   $effect(() => {
-    const key = target ? `${target.building}|${target.room}` : '';
-    if (!data || !scroller || scrolledFor === key) return;
-    scrolledFor = key;
+    if (!data || !scroller || positioned === scroller) return;
+    positioned = scroller;
     tick().then(() => {
       const mark = scroller.querySelector('[data-now-marker]');
       scroller.scrollTop = mark ? Math.max(0, mark.offsetTop - 8) : 0;

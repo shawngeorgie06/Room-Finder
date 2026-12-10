@@ -2,7 +2,7 @@
 // real Flask fixture. A held confirmation lets each test see the local answer
 // first, then control what the server says.
 const { test, expect } = require('./fixtures');
-const { status, list, roomRow, roomSheet, buildingPanel, filterSheet } = require('./helpers');
+const { status, list, roomRow, roomSheet, buildingPanel, filterSheet, settled } = require('./helpers');
 
 function gate() {
   let open;
@@ -114,7 +114,7 @@ test('a 503 during confirmation drops the local answer', async ({ page, appURL }
   await expect(status(page)).toHaveAttribute('data-state', 'error');
 });
 
-test('a newer refresh supersedes a pending confirmation, whose late answer never lands', async ({ page, appURL }) => {
+test('a newer refresh supersedes a pending confirmation, shows no guess while in flight, and the late answer never lands', async ({ page, appURL }) => {
   await localReady(page, appURL);
   const g = gate();
   const late = [];
@@ -129,18 +129,69 @@ test('a newer refresh supersedes a pending confirmation, whose late answer never
       await route.fulfill({ response, json: { ...(await response.json()), empty: false, occupied_now: true, available_from_min: 999 } });
     } catch { /* abandoned by the page */ }
   });
-  const rosterCalls = [];
-  page.on('request', r => { if (new URL(r.url()).pathname === '/api/rooms/all') rosterCalls.push(r); });
+  const sheet = roomSheet(page);
   await roomRow(page, 'CKB', '217').click();
-  await expect(roomSheet(page).locator('#room-status')).toContainText('Free until 2:30');
+  await expect(sheet.locator('#room-status')).toContainText('Free until 2:30');
   await expect.poll(() => late.length).toBe(1);
+  // The refresh is held too: while it is in flight nothing unconfirmed is on screen.
+  const { seen, release } = await hold(page, url => url.pathname === '/api/rooms/all');
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
-  await expect.poll(() => rosterCalls.length).toBe(1);
+  await expect.poll(() => seen.length).toBe(1);
+  await expect(sheet.locator('#room-status')).toContainText('Loading');
+  await expect(sheet.locator('#room-status')).not.toContainText('Free until');
+  await expect(sheet.locator('[data-now-marker]')).toHaveCount(0);
+  await page.waitForTimeout(200);
+  await expect(sheet.locator('#room-status')).not.toContainText('Free until');
+  release();
   await expect(status(page)).toHaveAttribute('data-state', 'success');
+  await expect(sheet.locator('#room-status')).toContainText('Free until 2:30');
   g.open();
   await page.waitForTimeout(300);
-  await expect(roomSheet(page).locator('#room-status')).toContainText('Free until 2:30');
-  await expect(roomSheet(page).locator('#room-status')).not.toContainText('In use');
+  await expect(sheet.locator('#room-status')).toContainText('Free until 2:30');
+  await expect(sheet.locator('#room-status')).not.toContainText('In use');
+});
+
+test('a visibility refresh during a held room confirmation never re-guesses from the old engine', async ({ page, appURL, request, server }) => {
+  await localReady(page, appURL);
+  const { release } = await hold(page, url => url.pathname === '/api/room/schedule' && url.searchParams.get('at') === '13:00');
+  const sheet = roomSheet(page);
+  await roomRow(page, 'CKB', '217').click();
+  await expect(sheet.locator('#room-status')).toContainText('Free until 2:30');
+  // An upload makes the room occupied now.
+  const csv = 'Term,Course,Title,Days,Times,Location,Max,Instructor,Delivery Mode\n'
+    + '202690,TEST 101,Moved class,M,12:00 PM - 3:00 PM,CKB 217,30,Test Instructor,Face-to-Face\n';
+  const upload = await request.post('/api/upload-schedule', {
+    multipart: { password: server.uploadPassword, file: { name: 'moved.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) } },
+  });
+  expect(upload.status()).toBe(200);
+  const { seen, release: releaseRefresh } = await hold(page, url => url.pathname === '/api/rooms/all');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect.poll(() => seen.length).toBe(1);
+  await expect(sheet.locator('#room-status')).not.toContainText('Free until');
+  await page.waitForTimeout(200);
+  await expect(sheet.locator('#room-status')).not.toContainText('Free until');
+  releaseRefresh();
+  await expect(sheet.locator('#room-status')).toContainText('In use until 3:00');
+  release();
+  await page.waitForTimeout(300);
+  await expect(sheet.locator('#room-status')).toContainText('In use until 3:00');
+});
+
+test('a late successful answer after an offline event never restores the guess or success', async ({ page, appURL }) => {
+  await localReady(page, appURL);
+  const { seen, release } = await hold(page, url => url.searchParams.get('at') === '15:00');
+  await setFrom(page, '15:00');
+  await expect(roomRow(page, 'FMH', '101')).toBeVisible();
+  await expect.poll(() => seen.length).toBeGreaterThanOrEqual(3);
+  // The event alone: the connection still works, so the held answers can succeed.
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await expect(status(page)).toHaveAttribute('data-state', 'offline');
+  await expect(roomRow(page, 'FMH', '101')).toHaveCount(0);
+  release();
+  await page.waitForTimeout(400);
+  await expect(status(page)).toHaveAttribute('data-state', 'offline');
+  await expect(roomRow(page, 'FMH', '101')).toHaveCount(0);
+  await expect(page.locator('#data-status .moment')).toContainText('Last known Monday 1:00 PM');
 });
 
 test('going offline mid-confirmation drops the local answer at once', async ({ page, appURL, context }) => {
@@ -214,4 +265,44 @@ test('a heatmap from another schedule version is never shown', async ({ page, ap
   await expect(panel.locator('.heat-cell')).toHaveCount(0);
   await expect.poll(() => rosterCalls.length).toBeGreaterThanOrEqual(1); // a full, coherent refresh
   await expect(panel).toContainText('217');
+});
+
+test.describe('a long room schedule', () => {
+  // A class every 25 minutes from 7:00 to 12:50, then 2:00 to 5:20: the 1:00 marker is far down.
+  const classes = [];
+  for (let m = 420; m + 20 <= 770; m += 25) classes.push(m);
+  for (let m = 840; m + 20 <= 1040; m += 25) classes.push(m);
+  const hhmm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  test.use({ fixtureSchedule: [[
+    ...classes.map((m, i) => ({ building: 'CKB', room: '217', days: [0], time_start: hhmm(m), time_end: hhmm(m + 20), capacity: 30, course: `LONG ${100 + i}`, title: 'Long day', instructor: 'Test Instructor', term: 202690 })),
+    { building: 'FMH', room: '101', days: [0], time_start: '12:30', time_end: '14:00', capacity: 45, course: 'TEST 103', title: 'Synthetic occupied class', instructor: 'Test Instructor', term: 202690 },
+  ], { option: true }] });
+
+  test('after a failed confirmation and a successful Retry, the room opens scrolled to now again', async ({ page, appURL }) => {
+    await localReady(page, appURL);
+    const g = gate();
+    let failing = true;
+    await page.route('**/api/room/schedule*', async route => {
+      if (!failing) return route.fallback();
+      await g.opened;
+      await route.fulfill({ status: 503, json: { error: 'down' } });
+    });
+    const sheet = roomSheet(page);
+    const scroller = sheet.locator('#room-classes');
+    await roomRow(page, 'CKB', '217').click();
+    await expect(sheet.locator('[data-now-marker]')).toBeVisible();
+    await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBeGreaterThan(100);
+    g.open();
+    await expect(sheet.locator('#room-status')).toContainText('Schedule unavailable');
+    failing = false;
+    await sheet.getByRole('button', { name: 'Retry' }).click();
+    await expect(sheet.locator('[data-now-marker]')).toHaveText('Now · 1:00 PM');
+    await settled(sheet);
+    await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBeGreaterThan(100);
+    const inView = await scroller.evaluate(el => {
+      const mark = el.querySelector('[data-now-marker]').getBoundingClientRect(), box = el.getBoundingClientRect();
+      return mark.top >= box.top - 1 && mark.bottom <= box.bottom + 1;
+    });
+    expect(inView).toBe(true);
+  });
 });

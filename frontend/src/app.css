@@ -187,3 +187,7 @@ button.row:hover, a.row:hover { background: var(--surface-2); }
   background: var(--surface); color: var(--text); font-size: 12px; font-weight: 600; white-space: nowrap;
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.25); pointer-events: none;
 }
+/* Where CampusMap's declutter() put the label relative to its dot. */
+.map-label[data-place='below'] { transform: translate(-50%, 0); margin-top: 12px; }
+.map-label[data-place='right'] { transform: translate(0, -50%); margin-top: 0; margin-left: 14px; }
+.map-label[data-place='left'] { transform: translate(-100%, -50%); margin-top: 0; margin-left: -14px; }

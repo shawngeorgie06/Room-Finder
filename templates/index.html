@@ -30,6 +30,41 @@
 <link rel="icon" type="image/svg+xml" href="/static/icon.svg"/>
 <link rel="icon" type="image/x-icon" href="/favicon.ico" sizes="16x16 32x32 48x48"/>
 {% set assets = frontend_assets() %}
+<script>
+  // An older service worker (before the Svelte build) keeps this page for
+  // offline use but not the hashed bundle it names, so offline the bundle can
+  // be missing. Never sit on "Loading rooms…": say what happened, and finish
+  // the update as soon as the connection is back.
+  (function () {
+    var failed = false;
+    function explain() {
+      var box = document.querySelector('#app .boot');
+      if (!box || failed) return;
+      failed = true;
+      var offline = navigator.onLine === false;
+      var text = box.querySelector('p');
+      text.setAttribute('role', 'alert');
+      text.textContent = offline
+        ? 'Room Finder was updated and needs a connection to finish. It will reload when you\u2019re back online.'
+        : 'Room Finder couldn\u2019t load. Check your connection, then reload.';
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Reload';
+      button.onclick = function () { location.reload(); };
+      text.after(button);
+    }
+    window.addEventListener('error', function (event) {
+      var el = event.target;
+      if (el && el.tagName === 'SCRIPT' && el.type === 'module') {
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', explain);
+        else explain();
+      }
+    }, true);
+    // The app replaces the boot message when it starts; if it is still here, it did not.
+    window.addEventListener('load', explain);
+    window.addEventListener('online', function () { if (failed) location.reload(); });
+  })();
+</script>
 {% for href in assets.styles %}<link rel="stylesheet" href="{{ href }}"/>
 {% endfor %}<script type="module" src="{{ assets.script }}"></script>
 <style>
@@ -38,6 +73,7 @@
   @media (prefers-color-scheme: dark) { html { background: #121212; } }
   .boot { font: 16px/1.5 system-ui, sans-serif; color: #5c5c56; padding: 24px 16px; }
   @media (prefers-color-scheme: dark) { .boot { color: #a9a9a2; } }
+  .boot button { font: inherit; min-height: 44px; padding: 0 18px; border: 1px solid currentColor; border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }
 </style>
 </head>
 <body>

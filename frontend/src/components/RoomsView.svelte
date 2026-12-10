@@ -70,6 +70,7 @@
 <style>
   .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
   .actions { display: flex; gap: 6px; }
+  .actions .btn { min-height: 44px; } /* touch targets */
   .count-line { font-size: 13px; margin: 12px 4px 6px; min-height: 1em; }
   .empty { padding: 28px 16px; text-align: center; }
   .empty p { margin: 0 0 4px; }
