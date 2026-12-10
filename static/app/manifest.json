@@ -1,11 +1,28 @@
 {
+  "src/fonts/overpass-latin-wght-normal.woff2": {
+    "file": "assets/overpass-latin-wght-normal-qAR8M_co.woff2",
+    "src": "src/fonts/overpass-latin-wght-normal.woff2"
+  },
+  "src/fonts/overpass-mono-latin-400-normal.woff2": {
+    "file": "assets/overpass-mono-latin-400-normal-VINZG6Js.woff2",
+    "src": "src/fonts/overpass-mono-latin-400-normal.woff2"
+  },
+  "src/fonts/overpass-mono-latin-700-normal.woff2": {
+    "file": "assets/overpass-mono-latin-700-normal-D6nRBrbd.woff2",
+    "src": "src/fonts/overpass-mono-latin-700-normal.woff2"
+  },
   "src/main.js": {
-    "file": "assets/main-CzrD7Efr.js",
+    "file": "assets/main-Bb50papA.js",
     "name": "main",
     "src": "src/main.js",
     "isEntry": true,
     "css": [
-      "assets/main-DMHjQvAD.css"
+      "assets/main-jrE0GLFn.css"
+    ],
+    "assets": [
+      "assets/overpass-latin-wght-normal-qAR8M_co.woff2",
+      "assets/overpass-mono-latin-400-normal-VINZG6Js.woff2",
+      "assets/overpass-mono-latin-700-normal-D6nRBrbd.woff2"
     ]
   }
 }

@@ -18,10 +18,10 @@
 
 <section class="when" id="data-status" data-state={phase} aria-label="Time and data status">
   <button type="button" class="moment" onclick={editFilters} data-focus-key="when">
-    <span class="lead">{parts.lead}</span>
-    <span class="time">{parts.day} {parts.time}{' '}<span class="tz">ET</span></span>
+    <span class="lead" class:live={parts.lead === 'Now'}>{parts.lead}</span>
+    <span class="time"><span class="day">{parts.day}</span> <span class="clock num">{parts.time}</span>{' '}<span class="tz">ET</span></span>
     {#if parts.window}<span class="window">{parts.window}</span>{/if}
-    <span class="change">Change</span>
+    <span class="change">Change <Icon name="chevron" size={16} /></span>
   </button>
   <div class="line" class:problem={!healthy && phase !== 'loading'}>
     <span id="data-status-text">{message}{#if healthy && phase === 'success'}<span class="faint">{' · '}next in {seconds}s</span>{/if}{#if phase === 'refreshing'}<span class="updating faint">{' · '}updating</span>{/if}</span>
@@ -40,22 +40,41 @@
 {/if}
 
 <style>
-  .when { display: grid; gap: 4px; margin-bottom: 12px; }
+  .when { display: grid; gap: 6px; margin-bottom: 14px; }
+  /* A departure-board card: the one dark surface, in both themes. */
   .moment {
-    display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; width: 100%; padding: 10px 14px;
-    border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); text-align: left;
+    position: relative; display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 6px 12px;
+    width: 100%; padding: 14px 16px 15px; border: 0; border-radius: var(--radius); text-align: left;
+    background: var(--ink); color: var(--on-ink); overflow: hidden; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.07);
+    background-image: repeating-linear-gradient(0deg, rgb(255 255 255 / 0.025) 0 1px, transparent 1px 4px);
   }
-  .moment:hover { border-color: var(--line-strong); }
-  .lead { font-size: 13px; font-weight: 600; color: var(--text-2); }
-  .time { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
-  .tz { font-weight: 400; color: var(--text-3); font-size: 14px; }
-  .window { font-size: 15px; color: var(--text); }
-  .change { margin-left: auto; font-size: 14px; color: var(--accent-text); }
-  .line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 2px 4px; font-size: 13px; color: var(--text-2); }
+  .moment:hover .change { opacity: 1; }
+  .lead {
+    grid-column: 1 / -1; justify-self: start; display: inline-flex; align-items: center; gap: 7px;
+    padding: 3px 9px 2px; border-radius: 999px; background: rgb(255 255 255 / 0.1);
+    font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: rgb(247 244 236 / 0.8);
+  }
+  .lead.live { background: var(--brand); color: var(--on-brand); }
+  .lead.live::before {
+    content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor;
+    animation: pulse 2s ease-in-out infinite;
+  }
+  @keyframes pulse { 50% { opacity: 0.25; } }
+  .time { grid-column: 1; grid-row: 2; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-width: 0; }
+  .day { font-size: 15px; font-weight: 600; color: rgb(247 244 236 / 0.72); order: 2; }
+  .clock { font-size: 36px; font-weight: 800; line-height: 1; letter-spacing: -0.03em; order: 1; }
+  .tz { font-size: 12px; font-weight: 700; letter-spacing: 0.06em; color: rgb(247 244 236 / 0.5); order: 3; }
+  .window { grid-column: 1 / -1; grid-row: 3; font-size: 15px; color: rgb(247 244 236 / 0.85); }
+  .change {
+    grid-column: 2; grid-row: 2; display: inline-flex; align-items: center; gap: 2px;
+    font-size: 14px; font-weight: 600; color: var(--on-ink); opacity: 0.75;
+  }
+  .line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 0 4px; font-size: 13px; color: var(--text-2); }
   .line.problem { color: var(--text); font-size: 14px; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--soon-soft); }
   .line.problem #data-status-text { flex: 1 1 220px; }
   .updating { animation: appear 0.2s 0.4s both; }
   @keyframes appear { from { opacity: 0; } }
   .notice { margin-bottom: 12px; }
   .inline { border: 0; background: none; padding: 0; color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; font-size: inherit; }
+  @media (min-width: 900px) { .clock { font-size: 40px; } }
 </style>

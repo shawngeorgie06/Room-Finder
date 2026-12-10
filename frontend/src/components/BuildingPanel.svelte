@@ -5,6 +5,7 @@
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
   import Heatmap from './Heatmap.svelte';
+  import Badge from './Badge.svelte';
   import SurfaceStatus from './SurfaceStatus.svelte';
 
   const code = $derived(app.building);
@@ -33,8 +34,7 @@
 <Sheet kind="side" label="Building {code}" onclose={closeBuilding} id="building-panel" initial="self">
   <header class="head">
     <div class="ident">
-      <h2 class="code">{code}</h2>
-      {#if name}<p class="muted name">{name}</p>{/if}
+      <h2 class="code"><Badge code={code} size="lg" /><span class="name">{name || code}</span></h2>
     </div>
     <button type="button" class="icon-btn" aria-label="Close building" data-close onclick={closeBuilding}><Icon name="close" /></button>
   </header>
@@ -85,25 +85,26 @@
 <style>
   .head { display: flex; align-items: flex-start; gap: 8px; padding: 10px 8px 2px 16px; }
   .ident { flex: 1; min-width: 0; }
-  .code { font-size: 26px; font-weight: 650; }
-  .name { margin: 0; font-size: 14px; }
+  .code { display: flex; align-items: center; gap: 12px; padding-top: 6px; font-size: 22px; font-weight: 800; letter-spacing: -0.02em; }
+  .name { min-width: 0; overflow-wrap: anywhere; }
   .stats { display: flex; gap: 14px; flex-wrap: wrap; padding: 4px 16px 10px; margin: 0; font-size: 14px; border-bottom: 1px solid var(--line); }
   .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 16px 24px; }
   .search { margin-bottom: 8px; }
-  .floor-title { display: flex; justify-content: space-between; font-size: 13px; font-weight: 600; color: var(--text-2); margin: 14px 2px 8px; }
+  .floor-title { display: flex; justify-content: space-between; font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-2); margin: 18px 2px 8px; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; }
   .tile {
     display: grid; gap: 2px; min-height: 56px; padding: 8px 10px; text-align: left; border-radius: 10px;
     border: 1px solid var(--line); background: var(--surface); min-width: 0;
   }
   .tile:hover { border-color: var(--line-strong); }
-  .tile-room { font-weight: 600; overflow-wrap: anywhere; }
-  .tile-status { font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
+  .tile-room { font-family: var(--mono); font-size: 17px; font-weight: 700; letter-spacing: -0.03em; overflow-wrap: anywhere; }
+  .tile-status { font-size: 12px; font-weight: 600; color: var(--text-2); overflow-wrap: anywhere; }
   .tile-note { font-size: 11px; line-height: 1.25; color: var(--text-2); overflow-wrap: anywhere; }
   .tile.free { background: var(--free-soft); border-color: transparent; } .tile.free .tile-status { color: var(--free); }
   .tile.soon { background: var(--soon-soft); border-color: transparent; } .tile.soon .tile-status { color: var(--soon); }
   .tile.busy .tile-status { color: var(--busy); }
   .tile.busy .tile-room { color: var(--text-2); }
+  .tile.busy { background-image: repeating-linear-gradient(135deg, transparent 0 6px, var(--surface-2) 6px 8px); }
   .none { font-size: 14px; margin: 8px 2px; }
   .week { margin-top: 8px; }
 </style>

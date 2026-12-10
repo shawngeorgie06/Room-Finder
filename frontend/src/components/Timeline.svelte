@@ -21,11 +21,14 @@
 
 <style>
   .timeline { padding: 0 2px; }
-  .bar { position: relative; height: 14px; border-radius: 4px; background: var(--free-soft); overflow: hidden; }
-  .block { position: absolute; top: 0; bottom: 0; background: var(--busy-dot); opacity: 0.45; }
-  .block.current { opacity: 0.9; }
-  .now { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--accent); }
-  .ticks { position: relative; height: 16px; font-size: 11px; color: var(--text-3); }
+  .bar { position: relative; height: 22px; border-radius: 6px; background: var(--free-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--free-dot) 25%, transparent); }
+  .block {
+    position: absolute; top: 3px; bottom: 3px; border-radius: 3px; background: var(--text-3); opacity: 0.55;
+    background-image: repeating-linear-gradient(135deg, transparent 0 3px, rgb(255 255 255 / 0.22) 3px 5px);
+  }
+  .block.current { background-color: var(--busy-dot); opacity: 1; }
+  .now { position: absolute; top: -4px; bottom: -4px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--brand); box-shadow: 0 0 0 2px var(--surface); }
+  .ticks { position: relative; height: 18px; margin-top: 4px; font-family: var(--mono); font-size: 11px; color: var(--text-2); }
   .ticks span { position: absolute; transform: translateX(-50%); top: 2px; }
   .ticks span:first-child { transform: none; }
   .ticks span:last-child { transform: translateX(-100%); }
