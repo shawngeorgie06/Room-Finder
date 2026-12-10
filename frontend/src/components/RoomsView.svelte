@@ -1,13 +1,14 @@
 <script>
   import { app, setBuildingFilter, copyText } from '../lib/app.svelte.js';
   import { announce } from '../lib/announce.js';
+  import { freeCount } from '../lib/status.js';
   import Icon from './Icon.svelte';
   import WhenBar from './WhenBar.svelte';
   import RoomRow from './RoomRow.svelte';
 
   let copied = $state(false);
   const rooms = $derived(app.saved ? app.savedList : app.freeRooms);
-  const chips = $derived(app.buildings.map(b => ({ code: b.building, count: b.matching_rooms ?? b.empty_rooms })));
+  const chips = $derived(app.buildings.map(b => ({ code: b.building, count: freeCount(b) })));
   const pinFirst = list => [...list].sort((a, b) => app.pins.includes(`${b.building}|${b.room}`) - app.pins.includes(`${a.building}|${a.room}`));
   const count = $derived(app.saved
     ? `${rooms.length} saved ${rooms.length === 1 ? 'room' : 'rooms'}`

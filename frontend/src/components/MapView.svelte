@@ -1,13 +1,13 @@
 <script>
   import { app, openBuilding } from '../lib/app.svelte.js';
-  import { buildingBand } from '../lib/status.js';
+  import { buildingBand, freeCount } from '../lib/status.js';
   import CampusMap from './CampusMap.svelte';
   import Icon from './Icon.svelte';
   import WhenBar from './WhenBar.svelte';
 
   let map = $state();
   let status = $state({ state: 'loading', message: 'Loading map. You can use the building list while waiting.', fallback: true });
-  const list = $derived([...app.buildings].sort((a, b) => b.empty_rooms - a.empty_rooms));
+  const list = $derived([...app.buildings].sort((a, b) => freeCount(b) - freeCount(a)));
   const problem = $derived(!['ready', 'loading'].includes(status.state));
 </script>
 
@@ -37,7 +37,7 @@
           {@const band = buildingBand(b)}
           <li><button type="button" class="row" data-focus-key="map-building:{b.building}" onclick={() => openBuilding(b.building)}>
             <span class="main"><span class="title">{b.building}</span><span class="sub">{b.building_metadata?.name || ''}</span></span>
-            <span class="status {band.kind}">{b.empty_rooms} of {b.total_rooms} free</span>
+            <span class="status {band.kind}">{freeCount(b)} of {b.total_rooms} free</span>
             <span class="chev"><Icon name="chevron" size={18} /></span>
           </button></li>
         {/each}

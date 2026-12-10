@@ -41,7 +41,7 @@ const cancelled = () => Object.assign(new Error('Request superseded.'), { kind: 
  * hooks.before(url) may return a promise to await, or throw.
  * hooks.after(url, packet) may return a replacement packet.
  */
-export function fakeServer(initial, { now = () => NOW, serverNow = () => NOW } = {}) {
+export function fakeServer(initial, { now = () => NOW, mono = now, serverNow = () => NOW } = {}) {
   const server = { data: initial, calls: [], hooks: {}, fixedServerNow: null };
   const sNow = () => server.fixedServerNow ?? serverNow();
   server.clock = () => {
@@ -62,7 +62,7 @@ export function fakeServer(initial, { now = () => NOW, serverNow = () => NOW } =
     }
     if (signal?.aborted) throw cancelled();
     const data = server.data;
-    const base = { cache: 'network', fetchedAt: new Date(now()).toISOString(), serverTime: sNow(), sentAt: server.sentAt ?? now(), receivedAt: now(), version: data.version, filename: '' };
+    const base = { cache: 'network', fetchedAt: new Date(now()).toISOString(), serverTime: sNow(), sentAt: now(), receivedAt: now(), sentMono: mono(), receivedMono: mono(), version: data.version, filename: '' };
     let packet;
     if (u.pathname === '/api/schedule-info') {
       packet = { ...base, data: { schedule_version: data.version, semester: 'Fall 2026', status: 'current', has_classes_today: true }, context: null };

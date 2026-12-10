@@ -267,6 +267,57 @@ test('a heatmap from another schedule version is never shown', async ({ page, ap
   await expect(panel).toContainText('217');
 });
 
+test('reopening a room asks the server again, and a newer schedule replaces the kept answer', async ({ page, appURL, request, server }) => {
+  await localReady(page, appURL);
+  const detailCalls = [];
+  page.on('request', r => { if (new URL(r.url()).pathname === '/api/room/schedule') detailCalls.push(new URL(r.url())); });
+  const sheet = roomSheet(page);
+  const confirmed = page.waitForResponse(r => new URL(r.url()).pathname === '/api/room/schedule');
+  await roomRow(page, 'CKB', '217').click();
+  await confirmed;
+  await expect(sheet.locator('#room-status')).toContainText('Free until 2:30');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  // Another client moves the class to noon-3:00 PM before the next periodic refresh.
+  const csv = 'Term,Course,Title,Days,Times,Location,Max,Instructor,Delivery Mode\n'
+    + '202690,TEST 101,Moved class,M,12:00 PM - 3:00 PM,CKB 217,30,Test Instructor,Face-to-Face\n'
+    + '202690,TEST 102,Synthetic morning class,M,9:00 AM - 10:00 AM,CAB 2020,60,Test Instructor,Face-to-Face\n';
+  const upload = await request.post('/api/upload-schedule', {
+    multipart: { password: server.uploadPassword, file: { name: 'moved.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) } },
+  });
+  expect(upload.status()).toBe(200);
+  const before = detailCalls.length;
+  await roomRow(page, 'CKB', '217').click();
+  await expect.poll(() => detailCalls.length).toBeGreaterThan(before);
+  expect(detailCalls[before].searchParams.get('at')).toBe('13:00');
+  await expect(sheet.locator('#room-status')).toContainText('In use until 3:00');
+  await expect(sheet.locator('#room-status')).not.toContainText('Free until');
+  await expect(status(page)).toHaveAttribute('data-state', 'success');
+});
+
+test('a heatmap 503 suspends guessing: reopening shows no guessed week while the next request is held', async ({ page, appURL }) => {
+  await localReady(page, appURL, '?view=dashboard');
+  const g = gate();
+  let calls = 0;
+  await page.route('**/api/heatmap*', async route => {
+    calls += 1;
+    if (calls === 1) return route.fulfill({ status: 503, json: { error: 'down' } });
+    await g.opened;
+    try { await route.fallback(); } catch { /* the page abandoned it */ }
+  });
+  const panel = buildingPanel(page);
+  await page.getByRole('button', { name: /^Central King Building/ }).click();
+  await expect(panel.locator('#building-heatmap')).toContainText('Weekly schedule unavailable');
+  await page.keyboard.press('Escape');
+  await expect(panel).toBeHidden();
+  await page.getByRole('button', { name: /^Central King Building/ }).click();
+  await expect.poll(() => calls).toBe(2);
+  await page.waitForTimeout(150);
+  await expect(panel.locator('.heat-cell')).toHaveCount(0);
+  g.open();
+  await expect(panel.locator('.heat-cell').first()).toBeAttached();
+});
+
 test.describe('a long room schedule', () => {
   // A class every 25 minutes from 7:00 to 12:50, then 2:00 to 5:20: the 1:00 marker is far down.
   const classes = [];

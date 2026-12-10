@@ -4,7 +4,7 @@
   import { onMount } from 'svelte';
   import { loadLeaflet } from '../lib/maps.js';
   import { buildingPoint } from '../lib/geo.js';
-  import { buildingBand } from '../lib/status.js';
+  import { buildingBand, freeCount } from '../lib/status.js';
   import { announce } from '../lib/announce.js';
 
   let { buildings = [], interactive = true, attribution = null, onselect = () => {}, onstatus = () => {} } = $props();
@@ -52,9 +52,9 @@
       if (!interactive) continue; // the preview shows dots only; labels collide at that size
       const label = document.createElement('span');
       label.className = 'map-label';
-      label.textContent = `${b.building} · ${b.empty_rooms} free`;
+      label.textContent = `${b.building} · ${freeCount(b)} free`;
       L.marker(point, { icon: L.divIcon({ html: label, className: '', iconSize: [0, 0] }), interactive: false, keyboard: false }).addTo(layer);
-      labels.push({ el: label, free: b.empty_rooms ?? 0, code: b.building });
+      labels.push({ el: label, free: freeCount(b), code: b.building });
       if (interactive) marker.on('click', () => onselect(b));
     }
     labels.sort((a, b) => b.free - a.free || a.code.localeCompare(b.code));

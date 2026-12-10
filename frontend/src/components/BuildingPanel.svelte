@@ -1,6 +1,6 @@
 <script>
   import { app, closeBuilding, openRoom, buildingName } from '../lib/app.svelte.js';
-  import { roomStatus } from '../lib/status.js';
+  import { roomStatus, freeCount } from '../lib/status.js';
   import { panelFloor } from '../lib/search.js';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
@@ -33,7 +33,7 @@
   </header>
   <SurfaceStatus />
   <p class="stats">
-    {#if summary}<span class="status free">{summary.empty_rooms} free</span><span class="status busy">{summary.occupied_rooms} in use</span><span class="muted">{summary.total_rooms} {summary.total_rooms === 1 ? 'room' : 'rooms'}</span>
+    {#if summary}<span class="status free">{freeCount(summary)} free</span><span class="status busy">{summary.occupied_rooms} in use</span><span class="muted">{summary.total_rooms} {summary.total_rooms === 1 ? 'room' : 'rooms'}</span>
     {:else}<span class="muted">Room counts unavailable</span>{/if}
   </p>
 

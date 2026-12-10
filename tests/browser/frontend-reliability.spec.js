@@ -768,6 +768,29 @@ test('an upload has a longer bounded timeout and warns about an uncertain result
   expect(calls).toBe(1);
 });
 
+test.describe('building counts follow the selected window', () => {
+  test.use({ fixtureSchedule: [[
+    { building: 'CKB', room: '217', days: [0], time_start: '12:00', time_end: '13:00', capacity: 30, course: 'T 1', title: 'Noon class', instructor: 'y', term: 202690 },
+  ], { option: true }] });
+
+  test('with a window, the map and the Buildings list count only rooms free for all of it', async ({ page, appURL, request }) => {
+    const api = await (await request.get('/api/buildings?day=Monday&at=11:00&until=16:00')).json();
+    expect(api).toEqual([expect.objectContaining({ building: 'CKB', empty_rooms: 1, matching_rooms: 0, total_rooms: 1 })]);
+    await page.goto(appURL + '?view=map&day=Monday&at=11:00&until=16:00');
+    await expect(status(page)).toHaveAttribute('data-state', 'success');
+    await expect(whenBar(page)).toContainText('until 4:00 PM');
+    const row = page.locator('.side .row', { hasText: 'CKB' });
+    await expect(row).toContainText('0 of 1 free');
+    await page.goto(appURL + '?day=Monday&at=11:00&until=16:00');
+    await expect(status(page)).toHaveAttribute('data-state', 'success');
+    await expect(page.locator('#buildings-list')).toContainText('No building has a free room');
+    // Without a window, the moment's count is unchanged.
+    await page.goto(appURL + '?view=map&day=Monday&at=11:00');
+    await expect(status(page)).toHaveAttribute('data-state', 'success');
+    await expect(page.locator('.side .row', { hasText: 'CKB' })).toContainText('1 of 1 free');
+  });
+});
+
 test.describe('exact hyphenated identity and legacy links', () => {
   test.use({ fixtureSchedule: [[
     { building: 'A-B', room: 'C-1', days: [0], time_start: '14:30', time_end: '15:30', capacity: 30, course: 'T 1', title: 'x', instructor: 'y', term: 202690 },

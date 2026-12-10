@@ -1,7 +1,7 @@
 <script>
   import { app, setView, openBuilding } from '../lib/app.svelte.js';
   import { buildingPoint, distanceTo, formatDistance, locationQuality, requestLocation, usablePosition, isPositionStale } from '../lib/geo.js';
-  import { buildingBand } from '../lib/status.js';
+  import { buildingBand, freeCount } from '../lib/status.js';
   import { announce } from '../lib/announce.js';
   import Icon from './Icon.svelte';
   import WhenBar from './WhenBar.svelte';
@@ -11,21 +11,21 @@
   let geoNote = $state('');
   let mapNote = $state('');
 
-  const totals = $derived(app.buildings.reduce((t, b) => ({ free: t.free + b.empty_rooms, all: t.all + b.total_rooms }), { free: 0, all: 0 }));
+  const totals = $derived(app.buildings.reduce((t, b) => ({ free: t.free + freeCount(b), all: t.all + b.total_rooms }), { free: 0, all: 0 }));
   const usable = $derived(usablePosition(app.position, app.now));
   const distance = b => (usable ? distanceTo(app.position, buildingPoint(b.building_metadata)) : null);
   const list = $derived.by(() => {
-    const visible = app.hideFull ? app.buildings.filter(b => b.empty_rooms > 0) : [...app.buildings];
+    const visible = app.hideFull ? app.buildings.filter(b => freeCount(b) > 0) : [...app.buildings];
     if (app.buildingSort === 'distance' && usable) {
       return visible.sort((a, b) => {
         const da = distance(a), db = distance(b);
-        if (da === null && db === null) return b.empty_rooms - a.empty_rooms;
+        if (da === null && db === null) return freeCount(b) - freeCount(a);
         if (da === null) return 1;
         if (db === null) return -1;
         return da - db;
       });
     }
-    return visible.sort((a, b) => b.empty_rooms - a.empty_rooms);
+    return visible.sort((a, b) => freeCount(b) - freeCount(a));
   });
 
   async function sortBy(mode) {
@@ -49,7 +49,7 @@
 
   function toggleFull() {
     app.hideFull = !app.hideFull;
-    announce(app.hideFull ? `Showing ${app.buildings.filter(b => b.empty_rooms > 0).length} buildings with free rooms.` : `Showing all ${app.buildings.length} buildings.`);
+    announce(app.hideFull ? `Showing ${app.buildings.filter(b => freeCount(b) > 0).length} buildings with free rooms.` : `Showing all ${app.buildings.length} buildings.`);
   }
 </script>
 
@@ -97,9 +97,9 @@
         {@const d = distance(b)}
         <li>
           <button type="button" class="row" data-focus-key="building:{b.building}" onclick={() => openBuilding(b.building)}
-            aria-label="{b.building_metadata?.name || b.building}, {b.empty_rooms} of {b.total_rooms} rooms free{d !== null ? `, ${formatDistance(d)}` : ''}">
+            aria-label="{b.building_metadata?.name || b.building}, {freeCount(b)} of {b.total_rooms} rooms free{d !== null ? `, ${formatDistance(d)}` : ''}">
             <span class="main"><span class="title">{b.building}</span><span class="sub">{[b.building_metadata?.name, d !== null ? formatDistance(d) : ''].filter(Boolean).join(' · ')}</span></span>
-            <span class="count"><span class="status {band.kind}">{b.empty_rooms} free</span><span class="of faint">of {b.total_rooms}</span></span>
+            <span class="count"><span class="status {band.kind}">{freeCount(b)} free</span><span class="of faint">of {b.total_rooms}</span></span>
             <span class="chev"><Icon name="chevron" size={18} /></span>
           </button>
         </li>

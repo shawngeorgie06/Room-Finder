@@ -6,10 +6,10 @@ const LIVE = Object.freeze({ day: '', at: '', for: 0, until: '', building: '' })
 const PREVIEW = Object.freeze({ day: 'Monday', at: '15:00', for: 0, until: '', building: '' });
 const rooms = snapshot => snapshot.rooms.map(r => `${r.building} ${r.room}`).sort();
 
-let clock, server, engine, online, store;
+let clock, skew, server, engine, online, store; // clock: true (monotonic, server) time; skew: device wall clock error
 function make({ engineData = server.data } = {}) {
   engine = engineFor(engineData);
-  store = createStore({ request: server.request, engine, now: () => clock, online: () => online, query: LIVE });
+  store = createStore({ request: server.request, engine, now: () => clock + skew, mono: () => clock, online: () => online, query: LIVE });
   return store;
 }
 async function loaded() {
@@ -21,8 +21,9 @@ async function loaded() {
 
 beforeEach(() => {
   clock = NOW;
+  skew = 0;
   online = true;
-  server = fakeServer(dataset('v1', BASE_ROOMS), { now: () => clock, serverNow: () => clock });
+  server = fakeServer(dataset('v1', BASE_ROOMS), { now: () => clock + skew, mono: () => clock, serverNow: () => clock });
 });
 
 describe('canonical JSON', () => {
@@ -281,7 +282,7 @@ describe('the local-answer gate', () => {
     const offset = store.state.offset;
     expect(offset).toBe(0);
     clock = NOW + 2 * 3600_000;
-    server.hooks.after = (u, packet) => ({ ...packet, serverTime: NOW, receivedAt: clock });
+    server.hooks.after = (u, packet) => ({ ...packet, serverTime: NOW, receivedAt: clock, receivedMono: clock });
     await store.refresh();
     expect(store.state.offset).toBe(-2 * 3600_000);
     clock = NOW + 2 * 3600_000 + 1000;
@@ -555,7 +556,7 @@ describe('the server clock', () => {
     await loaded();
     expect(store.state.offset).toBe(0);
     // A refresh sent at 2:29:56 and stamped 3 s before 2:30 arrives at 2:30:02.
-    server.hooks.after = (u, packet) => ({ ...packet, serverTime: T1430 - 3000, sentAt: T1430 - 4000, receivedAt: T1430 + 2000 });
+    server.hooks.after = (u, packet) => ({ ...packet, serverTime: T1430 - 3000, sentAt: T1430 - 4000, receivedAt: T1430 + 2000, sentMono: T1430 - 4000, receivedMono: T1430 + 2000 });
     clock = T1430 + 2000;
     await store.refresh();
     server.hooks.after = null;
@@ -570,7 +571,7 @@ describe('the server clock', () => {
   it('refuses a live local answer when the doubt about "now" spans a minute boundary', async () => {
     // Only a slow sample: offset ± 2.5 s.
     clock = T1430 - 30_000;
-    server.hooks.after = (u, packet) => ({ ...packet, sentAt: clock - 4000 });
+    server.hooks.after = (u, packet) => ({ ...packet, sentAt: clock - 4000, sentMono: clock - 4000 });
     await loaded();
     clock = T1430 - 1000; // 2:29:59 ± 2.5 s
     store.setTarget({ query: { ...LIVE, for: 30 } });
@@ -590,7 +591,7 @@ describe('the server clock', () => {
   it('replaces an old sample as it ages, and one the device clock contradicts', async () => {
     await loaded();
     clock = NOW + CLOCK_MAX_AGE_MS + 1;
-    server.hooks.after = (u, packet) => ({ ...packet, sentAt: clock - 3000, serverTime: clock + 7000 });
+    server.hooks.after = (u, packet) => ({ ...packet, sentAt: clock - 3000, sentMono: clock - 3000, serverTime: clock + 7000 });
     await store.refresh();
     expect(store.state.offset).toBe(8500); // the old precise sample expired
     server.hooks.after = (u, packet) => ({ ...packet, serverTime: clock - 60_000 });
@@ -643,5 +644,114 @@ describe('engine source: a fresh copy', async () => {
     source.refetch(); // rate-limited
     await tick();
     expect(requests).toHaveLength(2);
+  });
+});
+
+describe('round 2: reopening a room asks the server', () => {
+  const CKB217 = { building: 'CKB', room: '217' };
+  const moved = () => BASE_ROOMS.map(r => (r.building === 'CKB' && r.room === '217'
+    ? { ...r, classes: [{ days: [0], start: '12:00', end: '15:00' }] } : r));
+
+  it('a detail kept from an earlier open never shows as confirmed, and the server answer wins', async () => {
+    await loaded();
+    await store.setTarget({ room: CKB217 });
+    expect(store.state.confirmed.detail.data.occupied_now).toBe(false);
+    await store.setTarget({ room: null });
+    // Another client uploads a schedule that moves the class to 12:00-15:00.
+    server.data = dataset('v2', moved());
+    const hold = deferred();
+    server.hooks.before = u => (u.pathname === '/api/room/schedule' ? hold.promise : undefined);
+    const before = server.calls.length;
+    const pending = store.setTarget({ room: CKB217 });
+    // Only a provisional (local) answer may show while the server is asked.
+    expect(store.state.confirmed.detail).toBeNull();
+    const shown = visible(store.state).detail;
+    if (shown) expect(store.state.provisional?.detail).toBe(shown);
+    hold.resolve();
+    await pending;
+    const asked = server.calls.slice(before).filter(u => u.pathname === '/api/room/schedule');
+    expect(asked.length).toBeGreaterThanOrEqual(1);
+    expect(asked[0].searchParams.get('at')).toBe('13:00');
+    expect(store.state.provisional).toBeNull();
+    expect(store.state.phase).toBe('success');
+    expect(visible(store.state).detail).toMatchObject(CKB217);
+    expect(visible(store.state).detail.data.occupied_now).toBe(true);
+  });
+
+  it('also when the schedule version is unchanged, and also without a local answer', async () => {
+    await loaded();
+    await store.setTarget({ room: CKB217 });
+    await store.setTarget({ room: null });
+    server.data = dataset('v1', moved()); // same version label, different content
+    engine.swap(null); // no engine copy: nothing may answer locally
+    const before = server.calls.length;
+    const pending = store.setTarget({ room: CKB217 });
+    expect(store.state.provisional).toBeNull();
+    expect(visible(store.state).detail).toBeNull();
+    await pending;
+    expect(server.calls.slice(before).map(u => u.pathname)).toEqual(['/api/room/schedule']);
+    expect(visible(store.state).detail.data.occupied_now).toBe(true);
+  });
+});
+
+describe('round 2: a guessed heatmap that fails suspends guessing', () => {
+  it('a 503 heatmap is a rollback: reopening shows no guessed cells while the next request is held', async () => {
+    await loaded();
+    server.hooks.before = u => { if (u.pathname === '/api/heatmap') throw failWith('error', 503); };
+    const first = store.setTarget({ building: 'CKB' });
+    expect(store.state.provisional?.heatmap?.data).toBeTruthy(); // the guess
+    await first;
+    expect(store.state.confirmed.heatmap).toMatchObject({ failed: true });
+    expect(store.suspended).toBe(true);
+    await store.setTarget({ building: '' });
+    const hold = deferred();
+    server.hooks.before = u => (u.pathname === '/api/heatmap' ? hold.promise : undefined);
+    const second = store.setTarget({ building: 'CKB' });
+    expect(store.state.provisional).toBeNull();
+    expect(visible(store.state).heatmap?.data ?? null).toBeNull();
+    hold.resolve();
+    await second;
+    expect(store.state.confirmed.heatmap.data.total_rooms).toBe(2);
+    // Still suspended: only a live full commit lifts it.
+    expect(store.suspended).toBe(true);
+    await store.refresh();
+    expect(store.suspended).toBe(false);
+  });
+
+  it('a full commit whose heatmap fails after a guess does not lift the suspension', async () => {
+    await loaded();
+    server.hooks.before = u => { if (u.pathname === '/api/heatmap') throw failWith('error', 503); };
+    const pending = store.setTarget({ building: 'CKB', query: PREVIEW });
+    expect(store.state.provisional?.heatmap?.data).toBeTruthy();
+    await pending;
+    expect(store.state.confirmed.heatmap).toMatchObject({ failed: true });
+    expect(store.suspended).toBe(true);
+  });
+});
+
+describe('round 2: ages and "now" run on the monotonic clock', () => {
+  const T1430 = Date.parse('2026-10-05T18:30:00.000Z');
+
+  it('a device clock stepped back two minutes does not carry "now" across a class boundary', async () => {
+    clock = T1430 + 20_000; // confirm at 2:30:20 PM
+    await loaded();
+    skew = -120_000; // the device clock is stepped back to 2:28:20
+    const pending = store.setTarget({ query: { ...LIVE, for: 30 } });
+    const local = store.state.provisional;
+    if (local) {
+      expect(local.context.at).toBe('14:30');
+      expect(local.roster.find(r => r.room === '217').empty).toBe(false);
+    }
+    await pending;
+    expect(store.state.confirmed.context.at).toBe('14:30');
+    expect(store.state.confirmed.roster.find(r => r.room === '217').empty).toBe(false);
+  });
+
+  it('a negative snapshot age is stale: the server answers', async () => {
+    await loaded();
+    clock = NOW - 5000; // the monotonic clock reads earlier than the commit: implausible
+    store.setTarget({ query: { ...LIVE, for: 30 } });
+    expect(store.state.provisional).toBeNull();
+    expect(store.localAllowed()).toBe(false);
   });
 });

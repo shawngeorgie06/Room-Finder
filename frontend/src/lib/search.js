@@ -1,6 +1,6 @@
 // As-you-type search over buildings and rooms. Pure: the caller supplies the
 // buildings list (with server metadata names) and the full room roster.
-import { byMostFree } from './status.js';
+import { byMostFree, freeCount } from './status.js';
 
 const STOPWORDS = new Set(['floor', 'fl', 'the', 'room', 'rooms', 'building', 'bldg', 'hall', 'at']);
 const FLOOR_ALIASES = {
@@ -122,7 +122,7 @@ export function searchModel(raw, buildings = [], rooms = []) {
   const q = normalize(raw);
   if (!q) {
     return { query: '', empty: true, nearby: [], findRoom: true,
-      buildings: [...buildings].sort((a, b) => b.empty_rooms - a.empty_rooms).slice(0, 3),
+      buildings: [...buildings].sort((a, b) => freeCount(b) - freeCount(a)).slice(0, 3),
       rooms: bestFree(rooms, 3) };
   }
   const tokens = q.split(' ').filter(Boolean);

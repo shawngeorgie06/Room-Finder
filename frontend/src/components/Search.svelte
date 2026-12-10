@@ -3,7 +3,7 @@
   // sidebar; full screen on phones.
   import { app, openRoom, openBuilding } from '../lib/app.svelte.js';
   import { searchModel, buildingName } from '../lib/search.js';
-  import { roomStatus } from '../lib/status.js';
+  import { roomStatus, freeCount } from '../lib/status.js';
   import { announce } from '../lib/announce.js';
   import Icon from './Icon.svelte';
 
@@ -107,7 +107,7 @@
           onmousedown={event => event.preventDefault()} onclick={() => choose(item)} onmouseenter={() => highlight(i)}>
           {#if item.kind === 'building'}
             <span class="main"><span class="title">{item.data.building}</span> <span class="sub">{buildingName(item.data)}</span></span>
-            <span class="muted small">{item.data.empty_rooms} free</span>
+            <span class="muted small">{freeCount(item.data)} free</span>
           {:else if item.kind === 'room'}
             {@const s = roomStatus(item.data, app.soon)}
             <span class="main"><span class="title">{item.data.building} {item.data.room}</span></span>

@@ -59,10 +59,18 @@ export function byMostFree(a, b) {
   return (mb ?? -1) - (ma ?? -1);
 }
 
+/**
+ * A building's free rooms for the query on screen: with a window or duration,
+ * only rooms free for all of it (`matching_rooms`, as /api/rooms lists them);
+ * otherwise rooms free at that moment (the two are equal then).
+ */
+export const freeCount = b => b?.matching_rooms ?? b?.empty_rooms ?? 0;
+
 /** Occupancy band for a building marker or row: words, never colour alone. */
 export function buildingBand(b) {
   if (!b || !b.total_rooms) return { kind: 'unknown', text: 'No rooms' };
-  if (b.empty_rooms === 0) return { kind: 'busy', text: 'Full' };
-  const share = b.empty_rooms / b.total_rooms;
-  return share >= 0.5 ? { kind: 'free', text: `${b.empty_rooms} free` } : { kind: 'soon', text: `${b.empty_rooms} free` };
+  const free = freeCount(b);
+  if (free === 0) return { kind: 'busy', text: 'Full' };
+  const share = free / b.total_rooms;
+  return share >= 0.5 ? { kind: 'free', text: `${free} free` } : { kind: 'soon', text: `${free} free` };
 }

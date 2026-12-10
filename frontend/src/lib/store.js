@@ -26,10 +26,14 @@
  *     distrusted: local answers wait for a different copy (a newer version, or
  *     a fresh download of the same one).
  *  5. The server clock is the best sample seen (smallest round trip), replaced
- *     as it ages or if a new sample contradicts it. Its uncertainty is half the
- *     round trip plus a margin plus drift; when the interval around "now"
- *     (stretched by one round trip) spans a minute boundary that the query
- *     depends on, the server answers instead.
+ *     as it ages or if a new sample contradicts it. It is carried forward on
+ *     the monotonic clock (performance.now()), never the device's wall clock,
+ *     which can be stepped: server now = sample + (mono now - sample mono).
+ *     Every age (of the sample, of the confirmed snapshot) is monotonic too,
+ *     and a negative or implausible age counts as stale. Its uncertainty is
+ *     half the round trip plus a margin plus drift; when the interval around
+ *     "now" (stretched by one round trip) spans a minute boundary that the
+ *     query depends on, the server answers instead.
  *  6. Agreement (canonical JSON, sorted keys) promotes the local panels to
  *     confirmed keeping their object identity, so nothing re-renders.
  *     Disagreement takes the server's panels.
@@ -37,6 +41,12 @@
  *     failed, never as an answer, so asking again re-requests it.
  *  8. Engine errors (a 4xx-shaped answer such as an ended window) never become
  *     a local answer: when unsure, the server decides.
+ *  9. Opening a room always asks the server for its detail at the minute on
+ *     screen. A detail kept from an earlier open is never shown as confirmed
+ *     for the new one; only a local answer may show meanwhile (invariant 1).
+ *
+ * A guessed panel the server then failed to give (a failed heatmap) left the
+ * screen without agreement: invariant 3 applies, though not invariant 4.
  */
 import { R, Engine, DAYS } from './shared.js';
 import { toMinutes } from './time.js';
@@ -73,23 +83,31 @@ function failure(kind, message) {
   return Object.assign(new Error(message), { kind });
 }
 
-/** Clock sample from one live packet: offset ± half its round trip. */
+/**
+ * Clock sample from one live packet: the server's time at the monotonic
+ * midpoint of the exchange, ± half its round trip.
+ */
 export function clockSample(packet) {
-  if (!packet || !packet.serverTime || !packet.receivedAt || !packet.sentAt || packet.receivedAt < packet.sentAt) return null;
-  return { offset: packet.serverTime - (packet.sentAt + packet.receivedAt) / 2, rtt: packet.receivedAt - packet.sentAt, at: packet.receivedAt };
+  if (!packet || !packet.serverTime || !Number.isFinite(packet.sentMono) || !Number.isFinite(packet.receivedMono)
+      || packet.receivedMono < packet.sentMono) return null;
+  return { server: packet.serverTime, at: (packet.sentMono + packet.receivedMono) / 2, rtt: packet.receivedMono - packet.sentMono };
 }
 export function clockUncertainty(sample, t) {
   return sample.rtt / 2 + CLOCK_MARGIN_MS + CLOCK_DRIFT * Math.max(0, t - sample.at);
 }
+/** An age on the monotonic clock is usable only if it is neither negative nor past `max`. */
+const ageOk = (age, max) => Number.isFinite(age) && age >= 0 && age < max;
 
 /**
  * deps:
  *   request(url, {signal})  reliability.request or a test double
  *   engine                  {index(), version(), copy(), want(version), refetch()}
- *   now()                   client clock in ms
+ *   now()                   device wall clock in ms (only for the displayed offset)
+ *   mono()                  monotonic clock in ms, the base of every age (invariant 5)
  *   online()                navigator.onLine !== false
  */
-export function createStore({ request, engine, now = () => Date.now(), online = () => true, query }) {
+export function createStore({ request, engine, now = () => Date.now(),
+  mono = () => globalThis.performance?.now() ?? now(), online = () => true, query }) {
   const gen = R.createGeneration();
   const listeners = new Set();
   let suspended = false;  // invariant 3: a guess was taken back
@@ -122,34 +140,53 @@ export function createStore({ request, engine, now = () => Date.now(), online = 
       const next = clockSample(packet);
       if (!next) continue;
       const t = next.at;
-      if (!sample || t - sample.at > CLOCK_MAX_AGE_MS
+      if (!sample || !ageOk(t - sample.at, CLOCK_MAX_AGE_MS)
           || clockUncertainty(next, t) <= clockUncertainty(sample, t)
-          // The two cannot both be right (the device clock jumped): trust the newer.
-          || Math.abs(next.offset - sample.offset) > clockUncertainty(next, t) + clockUncertainty(sample, t)) sample = next;
+          // The two cannot both be right (a clock jumped): trust the newer.
+          || Math.abs(sample.server + (t - sample.at) - next.server) > clockUncertainty(next, t) + clockUncertainty(sample, t)) sample = next;
     }
-    return sample ? Math.round(sample.offset) : null;
+  }
+
+  /** A sample still usable now: never one from the monotonic future, or too old. */
+  function usableSample() {
+    return !!sample && ageOk(mono() - sample.at, CLOCK_MAX_AGE_MS);
+  }
+
+  /** The server's "now", carried forward from the sample on the monotonic clock. */
+  function serverNow() {
+    return sample.server + (mono() - sample.at);
+  }
+
+  /** Server time minus device time, for labels that start from the device clock. */
+  function displayOffset() {
+    return sample ? Math.round(serverNow() - now()) : null;
   }
 
   /** Whether "now" on the server is known well enough for this query. */
   function clockSafe(q) {
-    if (!sample) return false;
+    if (!usableSample()) return false;
     if (q.day && q.at) return true; // a fixed moment: the clock plays no part
-    const t = now() + sample.offset, u = clockUncertainty(sample, now());
+    const t = serverNow(), u = clockUncertainty(sample, mono());
     const lo = R.campusTime(new Date(t - u)), hi = R.campusTime(new Date(t + u + sample.rtt));
     return lo.day === hi.day && (!!q.at || lo.at === hi.at);
+  }
+
+  /** A live, verified snapshot accepted less than FRESH_MS ago (monotonic). */
+  function fresh(c) {
+    return !!c && !c.offline && c.verified && ageOk(mono() - c.acceptedAt, FRESH_MS);
   }
 
   // ── The local-answer gate ──────────────────────────────────────────────
   function localAllowed(q = state.target.query, pinned = false) {
     const c = state.confirmed;
     const version = engine.version();
-    return !suspended && !!c && !c.offline && c.verified && now() - c.acceptedAt < FRESH_MS
+    return !suspended && fresh(c)
       && !!engine.index() && !!version && version === c.version && engine.copy() !== distrusted
-      && online() && !state.offline && (pinned ? !!sample : clockSafe(q));
+      && online() && !state.offline && (pinned ? usableSample() : clockSafe(q));
   }
 
   function serverClock() {
-    const t = R.campusTime(new Date(now() + sample.offset));
+    const t = R.campusTime(new Date(serverNow()));
     return { weekday: DAYS.indexOf(t.day), nowMin: toMinutes(t.at) };
   }
 
@@ -226,6 +263,12 @@ export function createStore({ request, engine, now = () => Date.now(), online = 
     });
   }
 
+  // A guessed panel the server failed to give: the guess is taken back without
+  // agreement (invariant 3), though nothing shows the engine copy was wrong.
+  function guessFailed(guess, server) {
+    return !!guess?.heatmap && !guess.heatmap.failed && !!server.heatmap?.failed;
+  }
+
   // Invariant 4: the copy that guessed wrong may not guess again.
   function distrust() {
     distrusted = engine.copy();
@@ -275,7 +318,7 @@ export function createStore({ request, engine, now = () => Date.now(), online = 
     const heatOk = heatmap && heatmap.data && (!meta.version || heatmap.version === meta.version);
     const server = {
       query: q, version: meta.version, context: meta.context, fetchedAt: meta.fetchedAt,
-      offline: meta.offline, verified: meta.verified, acceptedAt: now(), local: false,
+      offline: meta.offline, verified: meta.verified, acceptedAt: mono(), local: false,
       buildings: buildings.data, rooms: rooms.data, roster: roster.data, info: info.data,
       detail: target.room ? { ...target.room, data: detail ? detail.data : null } : null,
       heatmap: target.building ? (heatOk ? { building: target.building, version: meta.version, data: heatmap.data }
@@ -284,12 +327,13 @@ export function createStore({ request, engine, now = () => Date.now(), online = 
     gen.commit(ticket, () => {
       const guess = state.provisional;
       const contradicted = contradicts(guess, server);
+      const agreed = !contradicted && !guessFailed(guess, server);
       if (contradicted) distrust();
       const live = !server.offline && server.verified;
-      set({ confirmed: share(server, guess, state.confirmed), provisional: null, busy: false, offset: sample ? Math.round(sample.offset) : null, error: '',
+      set({ confirmed: share(server, guess, state.confirmed), provisional: null, busy: false, offset: displayOffset(), error: '',
         phase: server.offline ? 'offline' : !server.verified ? 'unverified' : server.roster.length ? 'success' : 'empty' },
-      { agreed: !contradicted });
-      if (live && !contradicted) suspended = false;
+      { agreed });
+      if (live && agreed) suspended = false;
       if (live) {
         if (distrusted !== null && engine.copy() === distrusted && engine.version() === server.version) engine.refetch?.();
         else engine.want(server.version);
@@ -334,8 +378,8 @@ export function createStore({ request, engine, now = () => Date.now(), online = 
       const guess = state.provisional;
       const contradicted = contradicts(guess, server, ['detail', 'heatmap']);
       if (contradicted) distrust();
-      set({ confirmed: share(server, guess, c), provisional: null, busy: false, offset: sample ? Math.round(sample.offset) : null },
-        { agreed: !contradicted });
+      set({ confirmed: share(server, guess, c), provisional: null, busy: false, offset: displayOffset() },
+        { agreed: !contradicted && !guessFailed(guess, server) });
     });
   }
 
@@ -351,8 +395,7 @@ export function createStore({ request, engine, now = () => Date.now(), online = 
       return Promise.resolve();
     }
     const c = state.confirmed;
-    const fresh = !!c && !c.offline && c.verified && now() - c.acceptedAt < FRESH_MS;
-    const partial = partialOk && fresh && HEALTHY.has(state.phase) && queryKey(c.query) === queryKey(target.query);
+    const partial = partialOk && fresh(c) && HEALTHY.has(state.phase) && queryKey(c.query) === queryKey(target.query);
     const needDetail = !!target.room && !roomMatches(c?.detail, target.room);
     const needHeat = !!target.building && !heatReady(c, target.building);
     if (partial && !needDetail && !needHeat) {
@@ -376,7 +419,11 @@ export function createStore({ request, engine, now = () => Date.now(), online = 
     subscribe(fn) { listeners.add(fn); fn(state); return () => listeners.delete(fn); },
     /** A user interaction: change what the screen is about (only the fields given). */
     setTarget(patch) {
-      set({ target: { ...state.target, ...patch } });
+      const c = state.confirmed;
+      // Invariant 9: a newly opened room never inherits the detail kept from an
+      // earlier open, so it is asked for again and only a guess shows meanwhile.
+      const opening = patch.room && !roomMatches(state.target.room, patch.room) && roomMatches(c?.detail, patch.room);
+      set({ target: { ...state.target, ...patch }, ...(opening ? { confirmed: { ...c, detail: null } } : {}) });
       return run({ interactive: true });
     },
     /** Refresh, Retry, the timer, a visibility change: always network-only. */
