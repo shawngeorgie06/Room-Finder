@@ -13,7 +13,7 @@ Live at: [https://njit-commuters-room-finder.onrender.com](https://njit-commuter
 - Filter by building, minimum free duration, or day of week
 - "Free All Day" filter — rooms with zero classes remaining
 - Global search — type a room number to find it across all buildings
-- Room capacity shown on every card (pulled from schedule data)
+- Room capacity in the room sheet (from the schedule's enrollment caps)
 
 **Planning Ahead**
 - Day override — check any day of the week (Mon–Sun)
@@ -24,7 +24,7 @@ Live at: [https://njit-commuters-room-finder.onrender.com](https://njit-commuter
 - Future day + time combos fully supported
 
 **Navigation**
-- Campus map with live occupancy color coding per building
+- Campus map (OpenStreetMap tiles) with each building's free count, in words and colour
 - Per-building room grid, grouped by floor. A floor recorded in
   `data/campus_metadata.json` wins; otherwise the panel groups by room number (first
   digit, `G`/`B` prefixes are ground). Floor *search* still matches recorded floors only,
@@ -34,12 +34,15 @@ Live at: [https://njit-commuters-room-finder.onrender.com](https://njit-commuter
 
 **UX**
 - Shareable URLs — filters sync to URL params, paste to share exact view
-- Auto-refresh every 60 seconds with countdown ring
+- Auto-refresh every 60 seconds with a countdown in the status line
 - Configurable "closing soon" threshold (15 / 30 / 45 / 60 min)
-- "Matching rooms" — top rooms sorted by free time, in the desktop sidebar
-- Mobile bottom nav with search overlay and room detail bottom sheet
+- Phones: bottom tab bar, full-screen search, room detail as a bottom sheet.
+  Desktop: sidebar with inline search, room and building details as side panels
+- Light and dark themes follow the system setting
+- Instant answers: taps and filter changes are answered from a local copy of
+  the schedule, then confirmed by the server (see [Frontend](#frontend))
 - Installable PWA — add to home screen, works offline with last-known data
-- Pin favorite rooms (★ on any room card) — pinned rooms sort first
+- Save rooms (star on any room) — saved rooms sort first and have their own list
 - Weekend / no-classes banner when campus is quiet
 - Room detail shows the course, title, and instructor for each class block
 - Semester auto-detected from the data's Term column; a warning banner appears
@@ -50,7 +53,7 @@ Live at: [https://njit-commuters-room-finder.onrender.com](https://njit-commuter
 ## Stack
 
 - **Backend**: Flask (stdlib `csv` + openpyxl for parsing — no pandas), SQLite for the visitor log
-- **Frontend**: Vanilla JS, Tailwind CSS (prebuilt at `static/tailwind.css`), Leaflet.js (vendored)
+- **Frontend**: Svelte 5 (runes) built by Vite into the committed `static/app/`; Leaflet.js (vendored, loaded on first map view). No CDN or font requests.
 - **Data**: NJIT Banner SSB course schedule export (CSV or XLSX)
 - **Deploy**: `Procfile` runs `gunicorn app:app` (Render-style). Run it as **one worker** — see [Persistence](#persistence-and-scaling).
 
@@ -224,7 +227,46 @@ once at startup (restart to pick up edits). A missing, malformed, or invalid fil
 
 ---
 
-## Release steps (CSS and offline cache)
+## Frontend
+
+The app lives in `frontend/` (Svelte 5, plain JS with JSDoc). `npm run build`
+compiles it into `static/app/` with hashed filenames and a manifest. That
+directory is committed because Render deploys Python only, with no Node step.
+Flask's `/` renders `templates/index.html`, which reads the manifest
+(`frontend_assets()` in `app.py`) and includes the built entry.
+
+`static/reliability.js` (query parsing, transport, snapshot checks) and
+`static/engine.js` (the browser port of the availability API) stay plain UMD
+files shared with the Python tests; the Vite config imports them as modules
+without a copy.
+
+**Data store** (`frontend/src/lib/store.js`). The screen's data has two layers:
+`confirmed`, the last server-backed snapshot (rooms, roster, buildings, schedule
+info, the open room's detail, the open building's heatmap, query context,
+schedule version, offline flag), and `provisional`, at most one local answer for
+the current interaction. Everything renders from `provisional ?? confirmed`.
+A local answer is computed only when the confirmed snapshot is live, verified
+and under 90 s old, the engine copy has the same schedule version, the server
+clock offset is known from `X-Server-Time`, and the browser is online. Every
+request takes a generation ticket and only the latest commits. Failure, a
+rejection, a newer request, a version mismatch or an `offline` event drops the
+provisional layer at once. Agreement (canonical JSON) promotes it without a
+redraw; disagreement takes the server's answer. The engine copy
+(`/api/schedule-data`) loads in the background and is revalidated by ETag
+whenever the server reports another version. Client checks never reject a
+window the server would accept: an ended window is the server's call.
+
+```bash
+npm ci                 # once
+npm run build          # vite build + sync the worker precache + cache fingerprint
+npm run watch          # rebuild on change (serve with `python app.py`)
+npm run test:unit      # vitest: store state transitions
+npm run check:build    # fails if the committed build is stale (run in CI)
+```
+
+---
+
+## Release steps (offline cache)
 
 The service worker (`static/sw.js`) caches only the public home page, a fixed list of
 bundled `/static/` assets, and read-only schedule APIs (`/api/rooms`, `/api/rooms/all`,
@@ -235,13 +277,12 @@ offline fallback; assets are cache-first. **Private/admin pages and endpoints
 auth headers, and any response marked `private`/`no-store` or varying on
 cookie/auth are never cached** (and a later private response evicts an earlier copy).
 
-After changing templates, `static/app.js`, or other precached files, run in order:
+`npm run build` rewrites the `/static/app/` entries of `PRECACHE` for the new
+build (`scripts/sync-precache.js`) and then recomputes `CACHE_VERSION`. After
+changing `templates/index.html` or another precached file by hand, run:
 
 ```bash
-npm ci                    # once
-npm run build:css         # regenerate static/tailwind.css
 npm run update:cache      # recompute CACHE_VERSION in static/sw.js
-npm run check:css         # verify CSS is current
 npm run check:cache       # verify the cache fingerprint is current
 ```
 
@@ -291,8 +332,10 @@ schedule_store.py    # Atomic schedule publication + manifest
 campus_metadata.py   # Metadata registry loader/validator
 visitor_log.py       # SQLite visitor log
 data/                # campus_metadata.json
-templates/, static/  # Frontend (static/sw.js = service worker)
-scripts/cache-fingerprint.js
+frontend/            # Svelte app source (src/lib = store, engine source, URL state; src/components)
+static/app/          # Committed Vite build (do not edit)
+templates/, static/  # Server-rendered pages, shared UMD modules, sw.js, vendored Leaflet
+scripts/             # cache-fingerprint.js, sync-precache.js, check-build.js
 tests/               # pytest suite; tests/browser = Playwright specs + server.py
 bookmarklet/
 ```
@@ -304,6 +347,7 @@ bookmarklet/
 ```bash
 python -m pytest tests/ -q      # unit/API tests (needs requirements-dev.txt)
 npx playwright install chromium # once
+npm run test:unit               # frontend store unit tests (vitest)
 npx playwright test             # browser tests (alias: npm run test:browser)
 ```
 
@@ -317,7 +361,8 @@ use a local browser instead of Playwright's Chromium. Output goes to `test-resul
 
 Runs on pushes to `master`, pull requests, and manual dispatch (Ubuntu, Python 3.12,
 Node 24): install hashed dev requirements + `pip check` + `npm ci`; run pytest and
-**fail if any test is skipped**; `npm run check:css` and the service-worker cache
+**fail if any test is skipped**; the vitest unit tests; `npm run check:build`
+(committed build, worker precache and fingerprint) and the service-worker cache
 tests; install Chromium and run the Playwright suite, failing on any skipped,
 flaky, or retried test; upload reports as an artifact. Note that CI does not run
 `npm run check:cache` directly — the cache consistency is covered by
