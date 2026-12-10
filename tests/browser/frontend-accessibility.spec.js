@@ -250,9 +250,9 @@ test('phone room sheet: one-line title, 44px tools in a row, the answer before t
   expect(order[0]).toBeLessThan(order[1]);
   expect(order[1]).toBeLessThan(order[2]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  const box = await sheet.boundingBox();
-  expect(box.y + box.height).toBeLessThanOrEqual(844 + 1);
-  expect(Math.round(box.width)).toBe(390);
+  // The sheet slides up; measure where it settles, not mid-animation.
+  await expect.poll(async () => { const b = await sheet.boundingBox(); return b.y + b.height; }).toBeLessThanOrEqual(844 + 1);
+  expect(Math.round((await sheet.boundingBox()).width)).toBe(390);
 });
 
 test('desktop room sheet is a side panel, not full width', async ({ page, appURL }) => {
