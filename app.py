@@ -430,6 +430,30 @@ VISITOR_COOKIE = 'room_finder_visitor'
 SITEMAP_PAGES = (('/', 'daily'), ('/privacy', 'yearly'), ('/terms', 'yearly'))
 
 
+# The Svelte frontend is built by Vite into static/app/ (committed; Render has
+# no Node build step). Its manifest maps the source entry to hashed files.
+FRONTEND_MANIFEST = Path(__file__).resolve().parent / 'static' / 'app' / 'manifest.json'
+FRONTEND_ENTRY = 'src/main.js'
+_frontend_assets_cache = {}
+
+
+def frontend_assets(manifest_path=None):
+    """Script and stylesheet URLs for the built entry, re-read when the manifest changes."""
+    path = Path(manifest_path or FRONTEND_MANIFEST)
+    stat = path.stat()
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    cached = _frontend_assets_cache.get(str(path))
+    if cached and cached[0] == key:
+        return cached[1]
+    entry = json.loads(path.read_text(encoding='utf-8'))[FRONTEND_ENTRY]
+    assets = MappingProxyType({
+        'script': f"/static/app/{entry['file']}",
+        'styles': tuple(f'/static/app/{css}' for css in entry.get('css', ())),
+    })
+    _frontend_assets_cache[str(path)] = (key, assets)
+    return assets
+
+
 def _env_flag(name):
     return os.environ.get(name, '').strip().lower() in ('1', 'true', 'yes', 'on')
 
@@ -663,7 +687,7 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
 
     @app.context_processor
     def inject_site_url():
-        return {'site_url': _site_url()}
+        return {'site_url': _site_url(), 'frontend_assets': frontend_assets}
 
     @app.after_request
     def add_availability_headers(response):

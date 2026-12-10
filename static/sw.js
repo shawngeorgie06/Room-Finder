@@ -2,31 +2,21 @@
  * Only the nonpersonalized public home, bundled assets and read-only APIs
  * participate. Private routes and third-party map tiles stay network-only.
  * Home/API: network-first; assets: cache-first. Never renew replay timestamps.
+ * The /static/app/ entries are the hashed Vite build, written by `npm run build`
+ * (scripts/sync-precache.js); the fingerprint then covers their bytes.
  */
-const CACHE_VERSION = 'room-finder-v15-603bbc9e8e37f927a874e01293677c687853696574c00566021bac92be797f9f';
+const CACHE_VERSION = 'room-finder-v15-e020e3c46120b141380f582479f8b84b84ab9c0d6dc1f838310ef98577c7a057';
 const FETCH_TIMEOUT_MS = 8000;
 const PRECACHE = [
   '/',
-  '/static/tailwind.css',
-  '/static/reliability.js',
+  '/static/app/assets/main-CzrD7Efr.js',
+  '/static/app/assets/main-DMHjQvAD.css',
   '/static/map.js',
-  '/static/app.js',
   '/static/manifest.json',
   '/static/icon.svg',
   '/static/icon-512.png',
   '/static/icon-512-maskable.png',
   '/static/apple-touch-icon.png',
-  '/static/fonts/fonts.css',
-  '/static/fonts/material-symbols-subset.woff2',
-  '/static/fonts/xn7gYHE41ni1AdIRggOxSvfedN62Zw.woff2',
-  '/static/fonts/xn7gYHE41ni1AdIRggSxSvfedN62Zw.woff2',
-  '/static/fonts/xn7gYHE41ni1AdIRggexSvfedN4.woff2',
-  '/static/fonts/xn7gYHE41ni1AdIRggixSvfedN62Zw.woff2',
-  '/static/fonts/xn7gYHE41ni1AdIRggmxSvfedN62Zw.woff2',
-  '/static/fonts/xn7gYHE41ni1AdIRggqxSvfedN62Zw.woff2',
-  '/static/fonts/V8mDoQDjQSkFtoMM3T6r8E7mPb54C_k3HqUtEw.woff2',
-  '/static/fonts/V8mDoQDjQSkFtoMM3T6r8E7mPb94C_k3HqUtEw.woff2',
-  '/static/fonts/V8mDoQDjQSkFtoMM3T6r8E7mPbF4C_k3HqU.woff2',
   '/static/vendor/leaflet/leaflet.js',
   '/static/vendor/leaflet/leaflet.css',
   '/static/vendor/leaflet/images/layers-2x.png',

@@ -3,8 +3,10 @@
   "private": true,
   "scripts": {
     "start": "python app.py",
-    "build:css": "tailwindcss -c tailwind.config.js -i tailwind.src.css -o static/tailwind.css --minify",
-    "check:css": "out=$(mktemp); trap 'rm -f \"$out\"' EXIT; tailwindcss -c tailwind.config.js -i tailwind.src.css -o \"$out\" --minify && cmp static/tailwind.css \"$out\"",
+    "build": "vite build --config frontend/vite.config.js && node scripts/sync-precache.js && node scripts/cache-fingerprint.js --update",
+    "check:build": "node scripts/check-build.js",
+    "watch": "vite build --config frontend/vite.config.js --watch",
+    "test:unit": "vitest run --config frontend/vite.config.js",
     "update:cache": "node scripts/cache-fingerprint.js --update",
     "check:cache": "node scripts/cache-fingerprint.js --check",
     "test:browser": "playwright test",
@@ -12,8 +14,9 @@
   },
   "devDependencies": {
     "@playwright/test": "1.63.0",
-    "@tailwindcss/container-queries": "0.1.1",
-    "@tailwindcss/forms": "0.5.11",
-    "tailwindcss": "3.4.19"
+    "@sveltejs/vite-plugin-svelte": "7.3.2",
+    "svelte": "5.59.2",
+    "vite": "8.3.8",
+    "vitest": "5.1.1"
   }
 }

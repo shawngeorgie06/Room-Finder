@@ -1,10 +1,11 @@
 const { test, expect } = require('./fixtures');
 const { readFileSync } = require('node:fs');
-const { writeFile } = require('node:fs/promises');
+const { writeFile, rm } = require('node:fs/promises');
 const path = require('node:path');
 
 const workerSource = readFileSync(path.join(__dirname, '../../static/sw.js'), 'utf8');
 const currentCache = workerSource.match(/CACHE_VERSION\s*=\s*'([^']+)'/)[1];
+const entryFile = JSON.parse(readFileSync(path.join(__dirname, '../../static/app/manifest.json'), 'utf8'))['src/main.js'].file;
 const visitorCookie = 'room_finder_visitor';
 const privateMarker = 'PRIVATE-VISITOR-REPORT-UPGRADE-FIXTURE';
 const legacyAPI = '/api/rooms/all?day=Monday&at=13%3A00&for=90';
@@ -94,7 +95,7 @@ async function expectPublicOfflineHome(page, context, appURL) {
   expect(response.status()).toBe(200);
   expect(response.fromServiceWorker()).toBe(true);
   await expect(page).toHaveTitle(/NJIT Room Finder/);
-  await expect(page.locator('script[src="/static/app.js"]')).toHaveCount(1);
+  await expect(page.locator(`script[type="module"][src="/static/app/${entryFile}"]`)).toHaveCount(1);
   await expect(page.locator('body')).not.toContainText('Visitor Log');
   await expect(page.locator('body')).not.toContainText(privateMarker);
   await expect(page).not.toHaveTitle(/Schedule Extractor/);
@@ -289,24 +290,78 @@ test('visitor identity and counting survive repeated service-worker-controlled h
 test('an open tab that goes offline keeps its last live answer, labelled last known', async ({ page, context, appURL }) => {
   await page.goto(appURL + '?view=rooms');
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
-  const live = await page.evaluate(() => state.allRoomsCache.map(r => [r.room, r.empty]));
+  const live = await page.locator('#rooms-list').innerText();
   await context.setOffline(true);
-  // Never relabelled as live.
-  await page.evaluate(() => { state.query = Object.freeze({ ...state.query, day: 'Tuesday' }); return refresh(); });
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'offline');
+  // A new query while offline is never answered locally or relabelled as live.
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Time and filters' }).getByLabel('Day', { exact: true }).selectOption('Tuesday');
+  await page.getByRole('dialog', { name: 'Time and filters' }).getByRole('button', { name: 'Apply' }).click();
   await expect(page.locator('#data-status')).not.toHaveAttribute('data-state', /success|loading|refreshing/);
-  expect(await page.evaluate(() => [state.snapshot.query.day, state.snapshot.meta.context.at])).toEqual(['', '13:00']);
-  expect(await page.evaluate(() => state.allRoomsCache.map(r => [r.room, r.empty]))).toEqual(live);
+  await expect(page.locator('#data-status .moment')).toContainText('Last known Monday 1:00 PM');
+  await expect(page.locator('#data-status-text')).toContainText('previous filters');
+  expect(await page.locator('#rooms-list').innerText()).toBe(live);
 });
+
 test('a server error while online is an error, not an offline answer', async ({ page, context, appURL }) => {
   await page.goto(appURL + '?view=rooms');
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
   // Whether or not the worker controls the tab yet, its requests must be stubbed too.
   await page.evaluate(() => navigator.serviceWorker.ready);
-  // The availability endpoints the refresh calls answer 503: a server
-  // problem, which must not be dressed up as an offline last-known answer.
   await context.route('**/api/rooms/all*', route => route.fulfill({ status: 503, json: { error: 'down' } }));
-  await page.evaluate(() => scheduledRefresh());
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'error');
   await expect(page.locator('#data-status-text')).toContainText('temporarily unavailable');
-  expect(await page.evaluate(() => state.snapshot.meta.offline)).toBe(false);
+  await expect(page.locator('#data-status-text')).not.toContainText('offline');
+});
+
+test('the precached shell, built assets and map scripts all load offline', async ({ page, context, appURL }) => {
+  await openPublicHome(page, appURL);
+  const precache = vmPrecache();
+  await expect.poll(() => page.evaluate(async ({ name, paths }) => {
+    const cache = await caches.open(name);
+    return (await Promise.all(paths.map(p => cache.match(p)))).every(Boolean);
+  }, { name: currentCache, paths: precache })).toBe(true);
+  await context.setOffline(true);
+  await page.goto(appURL + '?view=map');
+  await expect(page.getByRole('heading', { name: 'Campus map' })).toBeAttached();
+  await expect(page.locator('#data-status, .map-wrap').first()).toBeAttached();
+  expect(await page.evaluate(() => typeof window.L === 'object' && typeof window.RoomFinderMap === 'object')).toBe(true);
+});
+
+function vmPrecache() {
+  const list = workerSource.match(/const PRECACHE = \[([\s\S]*?)\];/)[1];
+  return [...list.matchAll(/'([^']+)'/g)].map(m => m[1]);
+}
+
+// master's v15 worker, before the Svelte build: it keeps the home page for
+// offline use but knows nothing of the hashed /static/app/ bundle.
+const preSvelteWorker = readFileSync(path.join(__dirname, 'legacy-sw-v15.js'), 'utf8');
+
+test('upgrading from the pre-Svelte worker offline never strands the page on "Loading rooms…"', async ({ page, context, appURL, server }) => {
+  // Until the deploy reaches this browser, the server still hands out the old worker.
+  const override = path.join(server.directory, 'sw-override.js');
+  await writeFile(override, preSvelteWorker);
+  await page.goto(appURL);
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) {
+      await new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }));
+    }
+  });
+  const oldCache = preSvelteWorker.match(/CACHE_VERSION\s*=\s*'([^']+)'/)[1];
+  // Online, the old worker keeps the new page (but knows nothing of its bundle).
+  await page.reload();
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  expect(await page.evaluate(async () => (await caches.keys()).filter(k => k.startsWith('room-finder-')))).toEqual([oldCache]);
+  // Offline, before the new worker arrives: the page comes from the old cache, its bundle cannot.
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.getByRole('alert')).toContainText('needs a connection');
+  await expect(page.getByText('Loading rooms…')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Reload' })).toBeVisible();
+  // Back online (and the deploy complete), the update finishes by itself.
+  await rm(override);
+  await context.setOffline(false);
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success', { timeout: 10_000 });
 });

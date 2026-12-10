@@ -10,7 +10,7 @@ including internal spaces, with no case folding or floor/type inference.
 Missing facts are None (including amenities; [] means explicitly none recorded).
 A null floor intentionally erases any previous guess, and the API never infers one.
 Floor searches match only against known floors. The building panel alone groups
-unrecorded rooms by room number for layout (see ``panelFloor`` in static/app.js);
+unrecorded rooms by room number for layout (see ``panelFloor`` in frontend/src/lib/search.js);
 that grouping is presentation, not data, and is never used for search or filtering.
 
 Room provenance covers the supplied facts only, not unknown fields. Building-level

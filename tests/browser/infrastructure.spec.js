@@ -1,7 +1,7 @@
 const { test, expect, FIXED_NOW, SYNTHETIC_SCHEDULE, stopServer } = require('./fixtures');
 const { spawn, spawnSync, execFileSync } = require('node:child_process');
 const { randomBytes, createHash } = require('node:crypto');
-const { existsSync } = require('node:fs');
+const { existsSync, readFileSync } = require('node:fs');
 const { mkdtemp, writeFile, readFile, readdir, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
@@ -9,10 +9,11 @@ const path = require('node:path');
 const ROOT = path.resolve(__dirname, '../..');
 
 async function assertScriptOrder(page) {
-  const scripts = await page.locator('script[src]').evaluateAll(nodes => nodes.map(node => new URL(node.src).pathname));
-  expect(scripts.filter(src => src === '/static/app.js')).toHaveLength(1);
-  expect(scripts.filter(src => src === '/static/reliability.js')).toHaveLength(1);
-  expect(scripts.indexOf('/static/reliability.js')).toBeLessThan(scripts.indexOf('/static/app.js'));
+  // One module entry from the Vite manifest; the shared UMD sources are bundled into it.
+  const manifest = JSON.parse(readFileSync(path.join(ROOT, 'static/app/manifest.json'), 'utf8'))['src/main.js'];
+  const scripts = await page.locator('script[src]').evaluateAll(nodes => nodes.map(node => ({ src: new URL(node.src).pathname, type: node.type })));
+  expect(scripts.filter(s => s.src.startsWith('/static/app/'))).toEqual([{ src: `/static/app/${manifest.file}`, type: 'module' }]);
+  for (const legacy of ['/static/app.js', '/static/reliability.js', '/static/engine.js']) expect(scripts.map(s => s.src)).not.toContain(legacy);
 }
 
 async function scheduleFiles(directory) {
@@ -29,7 +30,7 @@ test('serves the actual shell and bundled JavaScript with a deterministic campus
   await expect(page).toHaveTitle(/NJIT/i);
   expect(errors, 'shell scripts must initialize without an exception').toEqual([]);
   await assertScriptOrder(page);
-  await expect(page.locator('#buildings-grid')).not.toBeEmpty();
+  await expect(page.locator('#buildings-list')).toContainText('Central King Building');
   expect(await page.evaluate(() => new Date().toISOString())).toBe(FIXED_NOW);
   expect(errors).toEqual([]);
 });

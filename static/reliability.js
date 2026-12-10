@@ -67,28 +67,12 @@
       timer = setTimeout(() => { controller.abort(); reject(failure('timeout', 'The server took too long to respond.')); }, timeoutMs);
     });
     try {
+      // sentAt..receivedAt brackets the server's X-Server-Time: the clock sample's round trip.
+      // The *Mono twins are on the monotonic clock, which a device clock step cannot move.
+      const mono = () => (globalThis.performance && typeof globalThis.performance.now === 'function' ? globalThis.performance.now() : Date.now());
+      const sentAt = Date.now(), sentMono = mono();
       return await Promise.race([stop, (async () => {
         const response = await fetchImpl(url, { ...init, signal: controller.signal });
-        if (!response.ok) {
-          let problem = {};
-          try { problem = await response.json(); } catch (_) { /* bounded by the same timeout */ }
-          if (problem.error_code === 'window_ended') throw failure('window-ended', 'This requested window has ended. Choose a later end time or clear the window.', response.status);
-          if (problem.error_code === 'duration_exceeds_day') throw failure('invalid', 'This duration extends past midnight. Choose a shorter duration or an earlier start time in the filters.', response.status);
-          if (problem.error_code === 'invalid_window') throw failure('invalid', 'This window is not valid. Edit the start time, end time, or duration in the filters; the window must end on the same day.', response.status);
-          if ([400,404,413,422].includes(response.status)) {
-            const diagnostic = typeof problem.error === 'string' && problem.error.trim()
-              ? problem.error.slice(0,600) : `Request could not be accepted (${response.status}). Check the file or selected semester.`;
-            throw failure('validation', diagnostic, response.status);
-          }
-          const message = response.status === 401 ? 'Password not accepted. Enter the upload password and retry.' :
-            response.status === 503 ? (/^\/api\/(?:upload|export)-schedule(?:\?|$)/.test(url)
-              ? 'This service is unavailable. Upload/export requires a configured upload password; contact the administrator, then retry.'
-              : 'The schedule service is temporarily unavailable. Please retry shortly.') :
-            response.status === 429 ? 'Too many requests. Wait a moment, then retry.' :
-            `Request failed (${response.status}). Please retry.`;
-          throw failure(response.status === 401 ? 'permission-denied' : 'error', message, response.status);
-        }
-        const data = responseType === 'blob' ? await response.blob() : await response.json();
         const get = name => response.headers.get(name);
         const cache = get('X-Room-Finder-Cache') === 'offline' ? 'offline' : 'network';
         const rawStamp = get('X-Room-Finder-Fetched-At');
@@ -97,13 +81,41 @@
           cache === 'offline' ? null : new Date().toISOString();
         const day = get('X-Query-Day'), at = get('X-Query-Time');
         const timezone = get('X-Query-Timezone'), preview = get('X-Query-Preview');
+        // Server clock in ms, only from a live response: a replay's header is as old as the copy.
+        const rawServerTime = Number(get('X-Server-Time'));
+        const serverTime = cache === 'network' && Number.isFinite(rawServerTime) && rawServerTime > 0 ? rawServerTime : null;
+        // What the headers say about the schedule behind the answer; an error
+        // carries it too, so a 404 can take part in a coherence check.
+        const meta = () => ({ fetchedAt, cache, serverTime, sentAt, receivedAt: Date.now(), sentMono, receivedMono: mono(),
+          version: get('X-Schedule-Version'),
+          context: day && at && timezone && preview !== null ? { day, at, timezone, preview: preview === '1' } : null });
+        if (!response.ok) {
+          const httpFailure = (kind, message, status) => Object.assign(failure(kind, message, status), { packet: meta() });
+          let problem = {};
+          try { problem = await response.json(); } catch (_) { /* bounded by the same timeout */ }
+          if (problem.error_code === 'window_ended') throw httpFailure('window-ended', 'This requested window has ended. Choose a later end time or clear the window.', response.status);
+          if (problem.error_code === 'duration_exceeds_day') throw httpFailure('invalid', 'This duration extends past midnight. Choose a shorter duration or an earlier start time in the filters.', response.status);
+          if (problem.error_code === 'invalid_window') throw httpFailure('invalid', 'This window is not valid. Edit the start time, end time, or duration in the filters; the window must end on the same day.', response.status);
+          if ([400,404,413,422].includes(response.status)) {
+            const diagnostic = typeof problem.error === 'string' && problem.error.trim()
+              ? problem.error.slice(0,600) : `Request could not be accepted (${response.status}). Check the file or selected semester.`;
+            throw httpFailure('validation', diagnostic, response.status);
+          }
+          const message = response.status === 401 ? 'Password not accepted. Enter the upload password and retry.' :
+            response.status === 503 ? (/^\/api\/(?:upload|export)-schedule(?:\?|$)/.test(url)
+              ? 'This service is unavailable. Upload/export requires a configured upload password; contact the administrator, then retry.'
+              : 'The schedule service is temporarily unavailable. Please retry shortly.') :
+            response.status === 429 ? 'Too many requests. Wait a moment, then retry.' :
+            `Request failed (${response.status}). Please retry.`;
+          throw httpFailure(response.status === 401 ? 'permission-denied' : 'error', message, response.status);
+        }
+        const data = responseType === 'blob' ? await response.blob() : await response.json();
         const disposition = get('Content-Disposition') || '';
         const encodedName = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
         let filename = /filename="([^"]+)"/i.exec(disposition)?.[1] || /filename=([^;]+)/i.exec(disposition)?.[1] || '';
         if (encodedName) { try { filename = decodeURIComponent(encodedName); } catch (_) { /* use plain filename */ } }
         filename = filename.replace(/\\/g,'/').split('/').pop().replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,255);
-        return { data, filename, fetchedAt, cache, version: get('X-Schedule-Version'),
-          context: day && at && timezone && preview !== null ? { day, at, timezone, preview: preview === '1' } : null };
+        return { data, filename, ...meta() };
       })()]);
     } catch (error) {
       if (error.kind) throw error;

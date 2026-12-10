@@ -9,8 +9,8 @@ committed so the Render deploy needs no image dependency:
 import os
 from PIL import Image, ImageDraw
 
-BG = (8, 8, 8, 255)        # #080808
-GREEN = (63, 255, 139, 255)  # #3fff8b
+BG = (29, 91, 191, 255)     # #1d5bbf, the app accent
+GREEN = (255, 255, 255, 255)  # the door motif (name kept for history)
 HERE = os.path.dirname(__file__)
 
 
@@ -68,3 +68,6 @@ save(draw_motif(180), "apple-touch-icon.png")
 save(rounded(draw_motif(512), 0.18), "icon-512.png")
 # PWA maskable: content inside ~80% safe zone, full-bleed background
 save(draw_motif(512, inset=0.22), "icon-512-maskable.png")
+# favicon.ico: the small sizes browsers ask for
+draw_motif(48).save(os.path.join(HERE, "favicon.ico"), sizes=[(16, 16), (32, 32), (48, 48)])
+print("wrote favicon.ico")

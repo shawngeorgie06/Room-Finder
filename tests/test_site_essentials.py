@@ -36,7 +36,7 @@ def test_legal_pages_render(client, path, needle):
 def test_home_links_legal_pages_and_has_social_meta(client):
     html = client.get('/').data
     for needle in (b'href="/privacy"', b'href="/terms"', b'og:image', b'twitter:card',
-                   b'name="description"', b'rel="canonical"', b'id="cookie-banner"', b'/favicon.ico'):
+                   b'name="description"', b'rel="canonical"', b'type="module"', b'/favicon.ico'):
         assert needle in html
 
 

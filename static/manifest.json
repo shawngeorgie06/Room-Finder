@@ -1,12 +1,12 @@
 {
   "name": "NJIT Room Finder",
-  "short_name": "RoomFinder",
-  "description": "Find empty classrooms at NJIT in real time",
+  "short_name": "Room Finder",
+  "description": "Find empty NJIT classrooms right now or at a time you choose",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#0e0e0e",
-  "theme_color": "#0e0e0e",
+  "background_color": "#f4f4f1",
+  "theme_color": "#1d5bbf",
   "icons": [
     {
       "src": "/static/icon-512.png",

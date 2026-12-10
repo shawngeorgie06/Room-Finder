@@ -81,7 +81,20 @@ def main():
             app = application.create_app(schedule=entries, visit_db_path=os.environ['VISIT_DB_PATH'])
             app.config.update(TESTING=True)
             # Atomic OS port allocation. No reloader or child process.
-            with make_server('127.0.0.1', 0, app, threaded=True) as server:
+            # A deploy in progress: while the test has written sw-override.js
+            # into the fixture directory, /sw.js is still the old worker (a
+            # browser's update checks are not routable from Playwright).
+            override = directory / 'sw-override.js'
+
+            def serve(environ, start_response):
+                if environ.get('PATH_INFO') == '/sw.js' and override.is_file():
+                    body = override.read_bytes()
+                    start_response('200 OK', [('Content-Type', 'application/javascript'),
+                                              ('Cache-Control', 'no-cache'), ('Content-Length', str(len(body)))])
+                    return [body]
+                return app(environ, start_response)
+
+            with make_server('127.0.0.1', 0, serve, threaded=True) as server:
                 print(json.dumps({'ready': True, 'url': f'http://127.0.0.1:{server.server_port}'}), flush=True)
                 server.serve_forever()
     finally:

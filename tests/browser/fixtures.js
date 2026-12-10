@@ -42,6 +42,9 @@ const test = base.extend({
   fixtureNow: [FIXED_NOW, { option: true }],
   fixtureSchedule: [SYNTHETIC_SCHEDULE, { option: true }],
   fixtureAuth: [{}, { option: true }],
+  // The cookie notice is covered by its own tests; elsewhere a recorded choice
+  // keeps it from covering the rows a test taps.
+  cookieChoice: ['accepted', { option: true }],
   externalRequests: async ({}, use) => { await use([]); },
 
   server: async ({ fixtureNow, fixtureSchedule, fixtureAuth }, use, testInfo) => {
@@ -122,9 +125,10 @@ const test = base.extend({
     });
     await use(context);
   },
-  page: async ({ page, fixtureNow }, use) => {
+  page: async ({ page, fixtureNow, cookieChoice }, use) => {
     // Freeze Date without stopping polling, transitions or timeout timers.
     await page.clock.setFixedTime(new Date(fixtureNow));
+    if (cookieChoice) await page.addInitScript(choice => { try { localStorage.setItem('rf_cookie_consent', choice); } catch {} }, cookieChoice);
     await use(page);
   },
 });
