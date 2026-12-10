@@ -363,3 +363,31 @@ test('reduced motion turns off sheet animation', async ({ page, appURL }) => {
   const duration = await roomSheet(page).evaluate(el => parseFloat(getComputedStyle(el).animationDuration));
   expect(duration).toBeLessThan(0.01);
 });
+
+test.describe('long identifiers at 320px', () => {
+  test.use({ fixtureSchedule: [[
+    { building: 'CKB', room: 'FITCENTR', days: [0], time_start: '16:00', time_end: '17:00', capacity: 30, course: 'T 1', title: 'x', instructor: 'y', term: 202690 },
+    { building: 'SCIENCE-AND-TECHNOLOGY-CENTER-ANNEX', room: '217', days: [0], time_start: '16:00', time_end: '17:00', capacity: 30, course: 'T 2', title: 'x', instructor: 'y', term: 202690 },
+  ], { option: true }] });
+
+  test('rows and the room sheet never clip or squeeze the room identifier', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 320, height: 700 });
+    await ready(page, appURL);
+    const fits = locator => locator.evaluate(el => el.scrollWidth <= el.clientWidth && el.clientWidth > 0);
+    for (const room of ['FITCENTR', '217']) {
+      const title = page.locator('#rooms-list li', { hasText: room }).locator('.title');
+      await expect(title).toBeVisible();
+      expect(await fits(title)).toBe(true);
+      expect((await title.boundingBox()).height).toBeLessThan(40); // one line
+    }
+    for (const status of await page.locator('#rooms-list .status').all()) {
+      const box = await status.boundingBox();
+      expect(box.x + box.width).toBeLessThanOrEqual(320);
+    }
+    await tapRoom(page, 'CKB', 'FITCENTR');
+    const sheet = roomSheet(page);
+    await settled(sheet);
+    expect(await fits(sheet.locator('#room-title'))).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+});

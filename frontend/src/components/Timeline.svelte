@@ -28,7 +28,7 @@
   }
   .block.current { background-color: var(--busy-dot); opacity: 1; }
   .now { position: absolute; top: -4px; bottom: -4px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--brand); box-shadow: 0 0 0 2px var(--surface); }
-  .ticks { position: relative; height: 18px; margin-top: 4px; font-family: var(--mono); font-size: 11px; color: var(--text-3); }
+  .ticks { position: relative; height: 18px; margin-top: 4px; font-family: var(--mono); font-size: 11px; color: var(--text-2); }
   .ticks span { position: absolute; transform: translateX(-50%); top: 2px; }
   .ticks span:first-child { transform: none; }
   .ticks span:last-child { transform: translateX(-100%); }

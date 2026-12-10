@@ -36,7 +36,16 @@
 
 <style>
   .room { display: flex; align-items: center; padding-right: 4px; }
-  .room .row { flex: 1; min-width: 0; gap: 14px; min-height: 64px; }
+  .room .row {
+    flex: 1; min-width: 0; min-height: 64px;
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 14px;
+  }
+  /* Narrow phones: the identifier keeps the full width; status goes under it. */
+  @media (max-width: 380px) {
+    .room .row { grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; }
+    .room .state { grid-column: 2; justify-items: start; gap: 4px; }
+    .room :global(.badge) { align-self: start; margin-top: 4px; }
+  }
   .title { font-size: 20px; font-weight: 700; line-height: 1.1; }
   .busy .title { color: var(--text-2); }
   .state { display: grid; justify-items: end; gap: 6px; flex: none; }

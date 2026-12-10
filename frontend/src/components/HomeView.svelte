@@ -126,7 +126,7 @@
   .credit { font-size: 11px; text-align: right; padding: 3px 4px 0; }
   .credit :global(a) { color: var(--text-2); }
   .finder { display: flex; align-items: center; gap: 14px; width: 100%; padding: 14px; text-align: left; color: var(--text-2); }
-  .finder-icon { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 50%; background: var(--brand); color: #fff; }
+  .finder-icon { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 50%; background: var(--brand); color: var(--on-brand); }
   .finder:hover { background: var(--surface-2); }
   .finder .title { display: block; font-size: 17px; font-weight: 700; color: var(--text); }
   .finder .sub { display: block; font-size: 13px; color: var(--text-2); }
@@ -139,6 +139,7 @@
   .geo { font-size: 13px; margin: 0 4px 8px; }
   .count { display: grid; justify-items: end; flex: none; }
   .name { color: var(--text); font-size: 15px; font-weight: 600; white-space: nowrap; }
+  @media (max-width: 380px) { .name { white-space: normal; } }
   .meter { display: block; height: 5px; margin-top: 7px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
   .meter span { display: block; height: 100%; border-radius: 3px; background: var(--free-dot); }
   .meter .soon { background: var(--soon-dot); }

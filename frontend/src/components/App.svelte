@@ -121,7 +121,7 @@
   }
   .tabbar button {
     flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-    border: 0; background: transparent; color: var(--text-3); font-size: 11px; font-weight: 700; letter-spacing: 0.01em;
+    border: 0; background: transparent; color: var(--text-2); font-size: 11px; font-weight: 700; letter-spacing: 0.01em;
   }
   .tab-icon { display: grid; place-items: center; width: 52px; height: 30px; border-radius: 999px; transition: background-color 0.2s; }
   .tabbar button[aria-current='page'] { color: var(--text); }

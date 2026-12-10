@@ -27,6 +27,7 @@
   --ink-2: #2a2c33;
   --brand: #d0202f;
   --brand-soft: #fbe4e3;
+  --on-brand: #ffffff;
   --accent: #17181c;
   --accent-text: #1f4f8f;
   --accent-soft: #e4ebf5;
@@ -66,6 +67,7 @@
     --ink-2: #26272c;
     --brand: #ff5a5f;
     --brand-soft: #3a1a1c;
+    --on-brand: #111214;
     --accent: #efece4;
     --accent-text: #93b8ee;
     --accent-soft: #1d2a3f;
@@ -154,6 +156,7 @@ h1, h2, h3 { margin: 0; line-height: 1.2; letter-spacing: -0.01em; }
 .chip[aria-pressed="true"] { background: var(--b, var(--text)); border-color: var(--b, var(--text)); color: #fff; }
 .chip[aria-pressed="true"]:not([style]) { color: var(--bg); }
 .chip[aria-pressed="true"] .swatch { background: #fff; }
+.chip[aria-pressed="true"] .count { opacity: 1; }
 .chip .count { color: inherit; opacity: 0.7; margin-left: 4px; }
 
 /* Grouped lists */

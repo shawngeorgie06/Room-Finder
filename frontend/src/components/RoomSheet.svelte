@@ -128,10 +128,13 @@
 </Sheet>
 
 <style>
-  .head { display: flex; align-items: flex-start; gap: 8px; padding: 10px 8px 6px 16px; }
-  .ident { flex: 1; min-width: 0; }
+  .head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 8px; padding: 10px 8px 6px 16px; }
+  .ident { display: contents; }
+  .building { grid-column: 1; grid-row: 1; }
+  .tools { grid-column: 2; grid-row: 1; }
+  .room { grid-column: 1 / -1; grid-row: 2; padding-right: 8px; }
   .building { display: flex; align-items: center; gap: 8px; margin: 4px 0 0; font-size: 14px; font-weight: 600; color: var(--text-2); overflow-wrap: anywhere; }
-  .room { margin-top: 6px; font-size: 44px; font-weight: 700; line-height: 1; letter-spacing: -0.05em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .room { margin-top: 2px; font-size: clamp(32px, 11vw, 44px); font-weight: 700; line-height: 1; letter-spacing: -0.05em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tools { display: flex; flex: none; }
   .tools [aria-pressed='true'] { color: var(--soon-dot); }
   .answer { padding: 2px 16px 12px; }

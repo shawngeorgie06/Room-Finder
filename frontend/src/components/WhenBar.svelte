@@ -54,9 +54,9 @@
     padding: 3px 9px 2px; border-radius: 999px; background: rgb(255 255 255 / 0.1);
     font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: rgb(247 244 236 / 0.8);
   }
-  .lead.live { background: var(--brand); color: #fff; }
+  .lead.live { background: var(--brand); color: var(--on-brand); }
   .lead.live::before {
-    content: ''; width: 6px; height: 6px; border-radius: 50%; background: #fff;
+    content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor;
     animation: pulse 2s ease-in-out infinite;
   }
   @keyframes pulse { 50% { opacity: 0.25; } }
