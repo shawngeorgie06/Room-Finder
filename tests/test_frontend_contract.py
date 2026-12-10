@@ -1,14 +1,19 @@
-"""Guards the contract between app.js and index.html.
+"""The frontend's query/transport boundary and app-state contracts, executed.
 
-Every element app.js looks up with $('some-id') must exist in the template.
-Render functions are all null-guarded, so an orphaned reference is silent at
-runtime — it just renders nothing. This test makes it loud instead.
+static/reliability.js is run as shipped. The app's own modules
+(frontend/src/lib) are imported as ES modules under Node; rendering is
+covered by the Playwright suite in tests/browser.
 """
 import os
 import re
 import json
 import subprocess
 from pathlib import Path
+
+from tests.frontend_node import ROOT as REPO, run_node
+
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def run_reliability(script):
@@ -115,15 +120,6 @@ def test_transport_preserves_bounded_literal_validation_and_attachment_name():
     assert result['filename'] == 'Course_Schedule_202690.xlsx'
 
 
-def test_unloaded_saved_roster_is_unknown_not_proven_absent():
-    result = run_app("""
-        global.localStorage.getItem=()=> '["CKB|217"]';
-        console.log(JSON.stringify(savedRooms().map(room=>({room,status:roomStatus(room).text}))));
-    """)
-    assert result[0]['status'] == 'Availability unknown'
-    assert not result[0]['room'].get('missingFromSchedule')
-
-
 def test_snapshot_rejects_mixed_version_or_query_and_never_renews_replay():
     result = run_reliability("""
         const p = {version:'v1', context:{day:'Monday',at:'13:00',timezone:'America/New_York',preview:true},
@@ -137,38 +133,6 @@ def test_snapshot_rejects_mixed_version_or_query_and_never_renews_replay():
     assert result['errors'] == ['inconsistent'] * 3
     assert result['meta']['fetchedAt'] == '2026-10-05T16:00:00.000Z'
     assert result['meta']['offline'] is True
-
-
-def run_app(script):
-    """Run the actual app orchestration in Node; renderer behavior lives in browser tests."""
-    bootstrap = r"""
-        const fs = require('node:fs'), vm = require('node:vm');
-        global.RoomFinderReliability = R;
-        global.window = {location:{search:'',pathname:'/',href:'http://test/'},history:{replaceState(){}},addEventListener(){}};
-        global.document = {getElementById:() => null,addEventListener(){},activeElement:null,
-            querySelectorAll:() => [],createElement:() => ({})};
-        global.localStorage = {getItem:() => null,setItem(){}};
-        global.setInterval = () => 0;
-        vm.runInThisContext(fs.readFileSync(APP_PATH, 'utf8').replace(/init\(\);\s*$/, ''));
-    """.replace('APP_PATH', json.dumps(APP_JS))
-    return run_reliability(bootstrap + '\n' + script)
-
-
-def test_empty_roster_is_success_not_fallback_to_stale_free_rooms():
-    result = run_app("""
-        state.allRoomsCache = []; state.allRoomsCacheKey = ''; state.allRoomsCacheReady = true;
-        state.allRoomsData = [{building:'OLD',room:'101'}];
-        console.log(JSON.stringify(searchRoomSource()));
-    """)
-    assert result == []
-
-
-def test_all_availability_query_paths_include_explicit_end():
-    result = run_app("""
-        state.timeAt = '13:00'; state.timeUntil = '15:00'; state.dayAt = 'Monday'; state.timeFor = 30;
-        console.log(JSON.stringify(Object.fromEntries(filterParams())));
-    """)
-    assert result == {'at': '13:00', 'until': '15:00', 'day': 'Monday', 'for': '30'}
 
 
 def test_window_ended_is_distinct_from_retryable_http_error():
@@ -194,30 +158,6 @@ def test_impossible_duration_and_invalid_preview_are_terminal_validation_errors(
     assert 'start time' in result[1]['message']
 
 
-def test_detail_uses_additive_availability_without_claiming_busy_room_free():
-    result = run_app("""
-        state.soonThresholdMins = 60;
-        console.log(JSON.stringify([
-          roomStatus(detailRoomFacts({occupied_now:false,minutes_until_next:50})).kind,
-          nextAvailabilityText({occupied_now:true,available_from_min:1250,available_until_min:null}),
-          nextAvailabilityText({occupied_now:true,next_free_window:null})
-        ]));
-    """)
-    assert result[0] == 'soon'
-    assert '8:50 PM' in result[1]
-    assert 'In use' in result[2] and 'rest of the day' not in result[2]
-
-
-def test_exact_detail_identity_does_not_change_legacy_first_dash_parsing():
-    result = run_app("""
-        state.detailIdentity={key:'A-B-C-1',building:'A-B',room:'C-1'};
-        const exact=splitDetailRoom('A-B-C-1');
-        state.detailIdentity=null;
-        console.log(JSON.stringify([exact,splitDetailRoom('A-B-C-1')]));
-    """)
-    assert result == [['A-B', 'C-1'], ['A', 'B-C-1']]
-
-
 def test_latest_generation_guards_commit_even_when_abort_is_ignored():
     result = run_reliability("""
         const gate = R.createGeneration();
@@ -230,128 +170,124 @@ def test_latest_generation_guards_commit_even_when_abort_is_ignored():
     """)
     assert result == {'commits': ['new'], 'aborted': True}
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-APP_JS = os.path.join(ROOT, 'static', 'app.js')
-INDEX_HTML = os.path.join(ROOT, 'templates', 'index.html')
-
-# Ids app.js creates at runtime rather than reading from the template.
-DYNAMIC_IDS = {'search-opt'}
 
 
-def referenced_element_ids():
-    """Ids app.js passes to $() or setText() as plain string literals."""
-    js = open(APP_JS, encoding='utf-8').read()
-    # Capture ids from $('id') calls
-    dollar_ids = set(re.findall(r"""\$\(\s*['"]([A-Za-z0-9_-]+)['"]\s*\)""", js))
-    # Capture ids from setText('id', ...) calls
-    settext_ids = set(re.findall(r"""setText\s*\(\s*['"]([A-Za-z0-9_-]+)['"]\s*,""", js))
-    ids = dollar_ids | settext_ids
-    return {i for i in ids if not any(i.startswith(d) for d in DYNAMIC_IDS)}
+STORE_HARNESS = """
+const calls = [];
+const now = Date.parse('2026-10-05T17:00:00.000Z');
+const answer = (url, data) => ({ data, cache: 'network', fetchedAt: new Date(now).toISOString(), serverTime: now, receivedAt: now,
+  version: 'v1', filename: '', context: url.startsWith('/api/schedule-info') ? null :
+    { day: 'Monday', at: '13:00', timezone: 'America/New_York', preview: true } });
+const request = async url => {
+  calls.push(url);
+  if (url.startsWith('/api/schedule-info')) return answer(url, { schedule_version: 'v1' });
+  if (url.startsWith('/api/room/schedule')) return answer(url, { classes: [], occupied_now: false });
+  if (url.startsWith('/api/heatmap')) return answer(url, { days: [], hours: [], total_rooms: 0 });
+  return answer(url, ROSTER);
+};
+const engine = { index: () => null, version: () => null, want() {} };
+"""
 
 
-def declared_element_ids():
-    """Ids declared in the template."""
-    html = open(INDEX_HTML, encoding='utf-8').read()
-    return set(re.findall(r"""\bid=["']([A-Za-z0-9_-]+)["']""", html))
+def test_unloaded_saved_roster_is_unknown_not_proven_absent():
+    result = run_node("""
+        return pins.savedRooms(['CKB|217'], undefined).map(room => ({ room, status: status.roomStatus(room).text }));
+    """, {'pins': 'pins.js', 'status': 'status.js'})
+    assert result[0]['status'] == 'Availability unknown'
+    assert not result[0]['room'].get('missingFromSchedule')
 
 
-def test_every_referenced_element_exists_in_template():
-    missing = sorted(referenced_element_ids() - declared_element_ids())
-    assert not missing, (
-        "app.js reads elements that the template does not define: "
-        + ", ".join(missing)
-        + ". Either restore the element or delete the dead render code."
-    )
+def test_empty_roster_is_success_not_fallback_to_stale_free_rooms():
+    result = run_node(STORE_HARNESS.replace('ROSTER', '[]') + """
+        const s = store.createStore({ request, engine, now: () => now, query: { day: '', at: '', for: 0, until: '', building: '' } });
+        await s.setTarget({});
+        return { phase: s.state.phase, roster: store.visible(s.state).roster, saved: pins.savedRooms(['OLD|101'], store.visible(s.state).roster) };
+    """, {'store': 'store.js', 'pins': 'pins.js'})
+    assert result['phase'] == 'empty'
+    assert result['roster'] == []
+    assert result['saved'] == [{'building': 'OLD', 'room': '101', 'missingFromSchedule': True}]
 
 
-def test_contract_test_sees_a_realistic_number_of_ids():
-    """Guards the regexes themselves — if a refactor changes how elements are
-    looked up, this test fails rather than the contract silently passing on an
-    empty set."""
-    assert len(referenced_element_ids()) > 40
-    assert len(declared_element_ids()) > 80
+def test_all_availability_query_paths_include_explicit_end():
+    result = run_node(STORE_HARNESS.replace('ROSTER', '[]') + """
+        const s = store.createStore({ request, engine, now: () => now,
+          query: { day: 'Monday', at: '13:00', for: 30, until: '15:00', building: 'CKB' } });
+        await s.setTarget({ room: { building: 'CKB', room: '217' }, building: 'CKB' });
+        return calls;
+    """, {'store': 'store.js'})
+    availability = [url for url in result if url.split('?')[0] in ('/api/rooms', '/api/rooms/all', '/api/buildings', '/api/room/schedule')]
+    assert len(availability) == 4
+    for url in availability:
+        assert 'until=15%3A00' in url and 'at=13%3A00' in url and 'day=Monday' in url and 'for=30' in url
+    assert any(url.startswith('/api/rooms?') and 'building=CKB' in url for url in result)
 
 
-def test_component_helpers_exist_and_use_tokens():
-    """The helpers must read colours from CSS custom properties, not hex.
-
-    Hardcoded hex in JS-generated markup is why the palette drifted to 126
-    hand-typed values in the first place.
-    """
-    js = open(APP_JS, encoding='utf-8').read()
-    for fn in ('function roomStatus', 'function statusPill', 'function groupLabel'):
-        assert fn in js, f"missing helper: {fn}"
-
-    start = js.index('// ── Component helpers')
-    end = js.index('// ── End component helpers')
-    helpers = js[start:end]
-    assert 'var(--free)' in helpers
-    assert 'var(--soon)' in helpers
-    assert 'var(--busy)' in helpers
-    assert not re.search(r'#[0-9a-fA-F]{6}', helpers), \
-        "component helpers must use var(--token), not hardcoded hex"
+def test_detail_uses_additive_availability_without_claiming_busy_room_free():
+    result = run_node("""
+        return [
+          status.roomStatus({ empty: true, minutes_until_next: 50, available_until_min: 830 }, 60),
+          status.roomStatus({ empty: false, available_from_min: 1250, available_until_min: null, minutes_until_next: null }, 60),
+          status.roomStatus({ empty: false, minutes_until_next: null }, 60),
+        ];
+    """, {'status': 'status.js'})
+    assert result[0]['kind'] == 'soon' and result[0]['text'] == 'Free until 1:50'
+    assert result[1] == {'kind': 'busy', 'text': 'In use until 8:50', 'short': 'In use', 'detail': ''}
+    assert result[2]['text'] == 'In use' and 'free' not in result[2]['text'].lower()
 
 
-def _restore_state_body():
-    js = open(APP_JS, encoding='utf-8').read()
-    start = js.index('function restoreStateFromURL')
-    return js[start:start + 2500]
+def test_exact_room_identity_does_not_change_legacy_first_dash_parsing():
+    result = run_node("""
+        return [urls.parseRoomParam('A-B-C-1', 'A-B'), urls.parseRoomParam('A-B-C-1', null),
+          urls.roomParams({ building: 'A-B', room: 'C-1' }), urls.roomParams({ building: 'A', room: 'B-C-1' }),
+          urls.roomParams({ building: 'CKB', room: 'G-08' })];
+    """, {'urls': 'urlstate.js'})
+    assert result[0] == {'building': 'A-B', 'room': 'C-1'}
+    assert result[1] == {'building': 'A', 'room': 'B-C-1'}
+    assert result[2] == {'room': 'A-B-C-1', 'roomBuilding': 'A-B'}
+    assert result[3] == {'room': 'A-B-C-1'}
+    assert result[4] == {'room': 'CKB-G-08'}
 
 
 def test_all_shareable_view_values_are_still_handled():
-    """Shared links are an advertised feature; these four must keep working."""
-    body = _restore_state_body()
-    for view in ('dashboard', 'rooms', 'map', 'settings'):
-        assert f"'{view}'" in body, f"view={view} no longer handled"
-    assert "'buildings'" in body, "view=buildings alias missing"
+    """Shared links are an advertised feature; every view and the old alias must parse."""
+    result = run_node("""
+        return ['dashboard', 'rooms', 'map', 'settings', 'buildings', 'nonsense'].map(view => urls.readURL(`?view=${view}`).view);
+    """, {'urls': 'urlstate.js'})
+    assert result == ['dashboard', 'rooms', 'map', 'settings', 'dashboard', 'dashboard']
 
 
-def test_view_alias_variable_is_reassignable():
-    """The 'buildings' alias reassigns `view`, so `view` must not be a const.
-
-    This test exists because its predecessor did not catch a real crash. That
-    test only asserted the string 'buildings' appeared in the function body —
-    and it DID appear, on the very line that threw. `const view = ...` followed
-    by `view = 'dashboard'` raises TypeError, which aborts init() and leaves the
-    whole app dead on /?view=buildings, while the server still returns HTTP 200.
-    A guard rail that passes on broken code is not a guard rail.
-    """
-    body = _restore_state_body()
-
-    reassigns = re.search(r"^\s*if \(view === 'buildings'\) view = ", body, re.M)
-    assert reassigns, "the buildings->dashboard alias reassignment is missing"
-
-    decl = re.search(r"^\s*(const|let|var)\s+view\s*=", body, re.M)
-    assert decl, "could not find the declaration of `view` in restoreStateFromURL"
-    assert decl.group(1) != 'const', (
-        "`view` is declared with const but is reassigned by the 'buildings' "
-        "alias — this throws TypeError and kills init(). Use `let`."
-    )
+def test_url_state_roundtrips_every_parameter():
+    result = run_node("""
+        const search = '?day=Monday&at=13%3A00&for=90&until=15%3A00&building=CKB&view=rooms&freeAllDay=1&saved=1&soon=45&room=A-B-C-1&roomBuilding=A-B';
+        const state = urls.readURL(search);
+        return { state, written: urls.writeURL(state), negative: urls.readURL('?for=-5').query.for, fraction: urls.readURL('?for=1.5').query.for };
+    """, {'urls': 'urlstate.js'})
+    assert result['state']['query'] == {'day': 'Monday', 'at': '13:00', 'for': 90, 'until': '15:00', 'building': 'CKB'}
+    assert result['state']['saved'] is True and result['state']['freeAllDay'] is True and result['state']['soon'] == 45
+    params = dict(p.split('=') for p in result['written'][1:].split('&'))
+    assert params == {'day': 'Monday', 'at': '13%3A00', 'for': '90', 'until': '15%3A00', 'building': 'CKB', 'view': 'rooms',
+                      'freeAllDay': '1', 'saved': '1', 'soon': '45', 'room': 'A-B-C-1', 'roomBuilding': 'A-B'}
+    # The server floors `for` at 0 and ignores non-integers; the client never rejects those.
+    assert result['negative'] == 0 and result['fraction'] == 0
 
 
-def test_saved_rooms_filter_has_markup_state_and_shareable_url_support():
-    """Saved is a Rooms scope, so it must survive refreshes and shared links."""
-    js = open(APP_JS, encoding='utf-8').read()
-    html = open(INDEX_HTML, encoding='utf-8').read()
-    assert 'savedOnly: false' in js
-    assert "params.set('saved', '1')" in js
-    assert "params.get('saved')" in js
-    assert 'function setSavedOnly(enabled)' in js  # async- prefix allowed
-    # Saved mode must read the every-room cache, not the free-rooms feed:
-    # /api/rooms omits occupied rooms, so a saved room would disappear the
-    # moment a class started in it.
-    # Execute collection semantics, including occupied and vanished pins. A
-    # source-slice assertion cannot prove hidden filters leave pins intact.
-    pins = run_app("""
-        state.building = 'FMH'; state.timeFor = 120;
-        state.allRoomsCacheReady = true;
-        state.allRoomsCache = [{building:'CKB',room:'G-08',empty:false,matches_requested_window:false}];
-        global.localStorage.getItem = () => '["CKB|G-08","OLD|100A"]';
-        console.log(JSON.stringify(savedRooms()));
-    """)
-    assert pins == [dict(building='CKB', room='G-08', empty=False, matches_requested_window=False),
-                    dict(building='OLD', room='100A', missingFromSchedule=True)]
-    assert 'id="rooms-all-btn"' in html
-    assert 'id="saved-rooms-btn"' in html
-    assert 'No saved rooms yet' in js
-    assert 'Tap ★ on any room to save it.' in js
+def test_saved_rooms_ignore_hidden_filters_and_keep_occupied_and_missing_pins():
+    """Saved is a Rooms scope: it reads the whole roster, not the free-rooms feed."""
+    pins_result = run_node("""
+        const roster = [{ building: 'CKB', room: 'G-08', empty: false, matches_requested_window: false }];
+        return pins.savedRooms(pins.readPins({ getItem: () => '["CKB|G-08","OLD|100A",7,"bad"]' }), roster);
+    """, {'pins': 'pins.js'})
+    assert pins_result == [dict(building='CKB', room='G-08', empty=False, matches_requested_window=False),
+                           dict(building='OLD', room='100A', missingFromSchedule=True)]
+
+
+def test_index_serves_the_built_entry_from_the_manifest():
+    import app as app_module
+    manifest = json.loads((Path(REPO) / 'static' / 'app' / 'manifest.json').read_text())
+    entry = manifest['src/main.js']
+    html = app_module.create_app(schedule=[]).test_client().get('/').data.decode()
+    assert f'<script type="module" src="/static/app/{entry["file"]}"></script>' in html
+    for css in entry['css']:
+        assert f'href="/static/app/{css}"' in html
+    for file in [entry['file'], *entry['css']]:
+        assert (Path(REPO) / 'static' / 'app' / file).is_file()

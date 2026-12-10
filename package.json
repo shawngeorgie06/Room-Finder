@@ -3,8 +3,10 @@
   "private": true,
   "scripts": {
     "start": "python app.py",
-    "build:css": "tailwindcss -c tailwind.config.js -i tailwind.src.css -o static/tailwind.css --minify",
-    "check:css": "out=$(mktemp); trap 'rm -f \"$out\"' EXIT; tailwindcss -c tailwind.config.js -i tailwind.src.css -o \"$out\" --minify && cmp static/tailwind.css \"$out\"",
+    "build": "vite build --config frontend/vite.config.js && node scripts/sync-precache.js && node scripts/cache-fingerprint.js --update",
+    "check:build": "node scripts/check-build.js",
+    "watch": "vite build --config frontend/vite.config.js --watch",
+    "test:unit": "vitest run --config frontend/vite.config.js",
     "update:cache": "node scripts/cache-fingerprint.js --update",
     "check:cache": "node scripts/cache-fingerprint.js --check",
     "test:browser": "playwright test",

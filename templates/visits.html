@@ -5,19 +5,19 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Visitor Log · NJIT Room Finder</title>
   <style>
-    :root { color-scheme: dark; font-family: system-ui, sans-serif; }
-    body { margin: 0; padding: 2rem; background: #080808; color: #eee; }
+    :root { color-scheme: light dark; --bg: #f4f4f1; --surface: #fff; --line: #e2e2dc; --text: #1b1b19; --text-2: #5c5c56; --head: #eeeeea; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #121212; --surface: #1c1c1b; --line: #2e2e2b; --text: #ededea; --text-2: #a9a9a2; --head: #262624; } }
+    body { margin: 0; padding: 2rem; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
     main { max-width: 1200px; margin: auto; }
-    h1 { color: #3fff8b; margin-bottom: .25rem; }
-    .muted { color: #aaa; }
+    h1 { margin-bottom: .25rem; font-size: 1.6rem; font-weight: 650; }
+    .muted { color: var(--text-2); }
     .cards { display: flex; gap: 1rem; flex-wrap: wrap; margin: 1.5rem 0; }
-    .card { min-width: 150px; padding: 1rem; background: #171717; border: 1px solid #333; }
-    .number { display: block; color: #3fff8b; font-size: 1.8rem; font-weight: 700; }
-    .table-wrap { overflow-x: auto; border: 1px solid #333; }
+    .card { min-width: 150px; padding: 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+    .number { display: block; font-size: 1.8rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
     table { width: 100%; border-collapse: collapse; font-size: .875rem; }
-    th, td { padding: .7rem; border-bottom: 1px solid #292929; text-align: left; vertical-align: top; }
-    th { color: #3fff8b; background: #151515; position: sticky; top: 0; }
-    code { color: #ddd; }
+    th, td { padding: .7rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th { background: var(--head); position: sticky; top: 0; font-weight: 600; }
     @media (max-width: 600px) { body { padding: 1rem; } }
   </style>
 </head>
