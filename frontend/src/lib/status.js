@@ -66,6 +66,13 @@ export function byMostFree(a, b) {
  */
 export const freeCount = b => b?.matching_rooms ?? b?.empty_rooms ?? 0;
 
+/**
+ * The per-room twin of freeCount(): free for all of the window or duration
+ * when one is set (matches_requested_window), otherwise free at that moment.
+ */
+export const fitsQuery = r => !!r && !r.availabilityUnknown && !r.missingFromSchedule
+  && (typeof r.matches_requested_window === 'boolean' ? r.matches_requested_window : r.empty !== false);
+
 /** Occupancy band for a building marker or row: words, never colour alone. */
 export function buildingBand(b) {
   if (!b || !b.total_rooms) return { kind: 'unknown', text: 'No rooms' };

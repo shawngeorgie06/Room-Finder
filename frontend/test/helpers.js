@@ -73,9 +73,14 @@ export function fakeServer(initial, { now = () => NOW, mono = now, serverNow = (
       } catch (error) {
         if (!error.status) throw error;
         const code = error.problem?.error_code;
+        // Like reliability.request: an HTTP error carries its headers' facts.
+        let context = null;
+        const when = new URLSearchParams([...u.searchParams].filter(([k]) => ['day', 'at', 'for', 'until'].includes(k)));
+        try { context = Engine.answer(Engine.build(data), '/api/buildings', when, server.clock()).context; } catch { /* none */ }
         throw Object.assign(new Error(error.problem?.error || 'bad'), {
           status: error.status,
           kind: code === 'window_ended' ? 'window-ended' : code ? 'invalid' : 'validation',
+          packet: { ...base, context },
         });
       }
     }

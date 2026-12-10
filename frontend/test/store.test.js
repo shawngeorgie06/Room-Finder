@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { createStore, visible, canonical, FRESH_MS, CLOCK_MAX_AGE_MS } from '../src/lib/store.js';
+import { createStore, visible, canonical, same, FRESH_MS, CLOCK_MAX_AGE_MS } from '../src/lib/store.js';
 import { BASE_ROOMS, NOW, dataset, deferred, engineFor, fakeServer, tick } from './helpers.js';
+import { R } from '../src/lib/shared.js';
 
 const LIVE = Object.freeze({ day: '', at: '', for: 0, until: '', building: '' });
 const PREVIEW = Object.freeze({ day: 'Monday', at: '15:00', for: 0, until: '', building: '' });
@@ -753,5 +754,111 @@ describe('round 2: ages and "now" run on the monotonic clock', () => {
     store.setTarget({ query: { ...LIVE, for: 30 } });
     expect(store.state.provisional).toBeNull();
     expect(store.localAllowed()).toBe(false);
+  });
+});
+
+describe('round 3: reopening any panel asks the server', () => {
+  const moved = () => BASE_ROOMS.map(r => (r.building === 'CKB' && r.room === '217'
+    ? { ...r, classes: [{ days: [0], start: '12:00', end: '15:00' }] } : r));
+  const ckb217 = s => s.roster.find(r => r.building === 'CKB' && r.room === '217');
+
+  it('a reopened building asks for its heatmap and a new schedule replaces the stale rows', async () => {
+    await loaded();
+    await store.setTarget({ building: 'CKB' });
+    expect(store.state.confirmed.heatmap.data).toBeTruthy();
+    expect(ckb217(visible(store.state)).empty).toBe(true); // "Until 2:30"
+    await store.setTarget({ building: '' });
+    // Another client moves CKB 217's class to 12:00-15:00.
+    server.data = dataset('v2', moved());
+    const hold = deferred();
+    server.hooks.before = u => (u.pathname === '/api/heatmap' ? hold.promise : undefined);
+    const before = server.calls.length;
+    const pending = store.setTarget({ building: 'CKB' });
+    // The retained heatmap is not confirmed for the new open; only a guess may show.
+    expect(store.state.confirmed.heatmap).toBeNull();
+    const shown = visible(store.state).heatmap;
+    if (shown) expect(store.state.provisional?.heatmap).toBe(shown);
+    hold.resolve();
+    await pending;
+    await tick(); await tick();
+    const asked = server.calls.slice(before).map(u => u.pathname);
+    expect(asked[0]).toBe('/api/heatmap');
+    expect(store.state.phase).toBe('success');
+    expect(store.state.confirmed.version).toBe('v2');
+    expect(ckb217(visible(store.state)).empty).toBe(false);
+    expect(visible(store.state).heatmap).toMatchObject({ building: 'CKB', version: 'v2' });
+  });
+
+  it('also with an unchanged version and no local answer: the server heatmap replaces the kept one', async () => {
+    await loaded();
+    await store.setTarget({ building: 'CKB' });
+    const kept = store.state.confirmed.heatmap;
+    await store.setTarget({ building: '' });
+    server.data = dataset('v1', moved()); // same version label, different content
+    engine.swap(null);
+    const before = server.calls.length;
+    const pending = store.setTarget({ building: 'CKB' });
+    expect(store.state.provisional).toBeNull();
+    expect(visible(store.state).heatmap).toBeNull();
+    await pending;
+    expect(server.calls.slice(before).map(u => u.pathname)).toEqual(['/api/heatmap']);
+    expect(visible(store.state).heatmap).not.toBe(kept);
+    expect(same(visible(store.state).heatmap.data, kept.data)).toBe(false);
+  });
+
+  it('switching straight to another building and back asks again too', async () => {
+    await loaded();
+    await store.setTarget({ building: 'CKB' });
+    await store.setTarget({ building: 'FMH' });
+    const before = server.calls.length;
+    await store.setTarget({ building: 'CKB' });
+    expect(server.calls.slice(before).map(u => u.pathname)).toEqual(['/api/heatmap']);
+  });
+});
+
+describe('round 3: a 404 room takes part in the coherence check', () => {
+  const ADDED = [...BASE_ROOMS, { building: 'CKB', room: '999', classes: [] }];
+
+  it('a 404 from the old schedule and rows from the new one are not committed together', async () => {
+    make();
+    const hold = deferred();
+    let detailDone;
+    const detailSeen = new Promise(resolve => { detailDone = resolve; });
+    server.hooks.before = u => (u.pathname === '/api/room/schedule' ? (detailDone(), undefined) : hold.promise);
+    const pending = store.setTarget({ room: { building: 'CKB', room: '999' } });
+    await detailSeen; await tick();
+    server.data = dataset('v2', ADDED); // the upload lands between the requests
+    server.hooks.before = null; // the retry is not held
+    hold.resolve();
+    await pending;
+    await tick(); await tick();
+    const { confirmed, phase } = store.state;
+    expect(phase).toBe('success');
+    expect(confirmed.version).toBe('v2');
+    expect(confirmed.roster.some(r => r.room === '999')).toBe(true);
+    // The sheet agrees with the list: the room is in this schedule.
+    expect(confirmed.detail).toMatchObject({ building: 'CKB', room: '999' });
+    expect(confirmed.detail.data).not.toBeNull();
+  });
+
+  it('a 404 from the same schedule is an answer: "not in this schedule"', async () => {
+    await loaded();
+    await store.setTarget({ room: { building: 'CKB', room: '999' } });
+    expect(store.state.phase).toBe('success');
+    expect(store.state.confirmed.detail).toMatchObject({ building: 'CKB', room: '999', data: null });
+    expect(store.suspended).toBe(false);
+  });
+});
+
+describe('round 3: reliability.request keeps a 404\'s headers', () => {
+  it('a 404 error carries the schedule version and query context it was answered from', async () => {
+    const fetchImpl = async () => new Response(JSON.stringify({ error: 'Room not found in the active schedule' }), {
+      status: 404, headers: { 'Content-Type': 'application/json', 'X-Schedule-Version': 'v7', 'X-Server-Time': String(NOW),
+        'X-Query-Day': 'Monday', 'X-Query-Time': '13:00', 'X-Query-Timezone': 'America/New_York', 'X-Query-Preview': '0' },
+    });
+    const error = await R.request('/api/room/schedule?building=CKB&room=999', { fetchImpl }).catch(e => e);
+    expect(error.status).toBe(404);
+    expect(error.packet).toMatchObject({ version: 'v7', cache: 'network', serverTime: NOW,
+      context: { day: 'Monday', at: '13:00', timezone: 'America/New_York', preview: false } });
   });
 });

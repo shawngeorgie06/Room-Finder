@@ -1,6 +1,6 @@
 <script>
-  import { app, closeBuilding, openRoom, buildingName } from '../lib/app.svelte.js';
-  import { roomStatus, freeCount } from '../lib/status.js';
+  import { app, closeBuilding, openRoom, buildingName, contextParts } from '../lib/app.svelte.js';
+  import { roomStatus, freeCount, fitsQuery, windowFit } from '../lib/status.js';
   import { panelFloor } from '../lib/search.js';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
@@ -15,12 +15,19 @@
     const numbers = [...new Set(rooms.map(panelFloor))].sort((a, b) => a - b);
     return numbers.map(floor => {
       const all = rooms.filter(r => panelFloor(r) === floor);
-      return { floor, free: all.filter(r => ['free', 'soon'].includes(roomStatus(r, app.soon).kind)).length,
+      // The same meaning of "free" as the header and the Rooms list (freeCount).
+      return { floor, free: all.filter(fitsQuery).length,
         rooms: all.filter(r => !filter.trim() || String(r.room).toLowerCase().includes(filter.trim().toLowerCase())) };
     }).filter(f => f.rooms.length);
   });
   const heat = $derived(app.shown?.heatmap?.building === code ? app.shown.heatmap : null);
   const name = $derived(buildingName(code));
+  // With a window or duration, "free" means free for all of it; "in use" is
+  // still about the start, so it says so.
+  const windowed = $derived(!!(app.query.until || app.query.for));
+  const start = $derived(contextParts().time);
+  /** A tile's look: a room free now but not for the whole window is not shown as free. */
+  const tileKind = (r, s) => (['free', 'soon'].includes(s.kind) && !fitsQuery(r) ? 'short' : s.kind);
 </script>
 
 <Sheet kind="side" label="Building {code}" onclose={closeBuilding} id="building-panel" initial="self">
@@ -33,7 +40,7 @@
   </header>
   <SurfaceStatus />
   <p class="stats">
-    {#if summary}<span class="status free">{freeCount(summary)} free</span><span class="status busy">{summary.occupied_rooms} in use</span><span class="muted">{summary.total_rooms} {summary.total_rooms === 1 ? 'room' : 'rooms'}</span>
+    {#if summary}<span class="status free">{freeCount(summary)} free</span><span class="status busy">{summary.occupied_rooms} in use{windowed ? ` at ${start}` : ''}</span><span class="muted">{summary.total_rooms} {summary.total_rooms === 1 ? 'room' : 'rooms'}</span>
     {:else}<span class="muted">Room counts unavailable</span>{/if}
   </p>
 
@@ -52,8 +59,9 @@
         <div class="tiles">
           {#each f.rooms as r (r.room)}
             {@const s = roomStatus(r, app.soon)}
-            <button type="button" class="tile {s.kind}" data-room={r.room} data-focus-key="floor:{JSON.stringify([r.building, r.room])}"
-              aria-label="Room {r.room}, {s.text}. Open schedule." title={s.text} onclick={() => openRoom(r.building, r.room)}>
+            {@const fit = tileKind(r, s) === 'short' ? windowFit(r) : ''}
+            <button type="button" class="tile {tileKind(r, s)}" data-room={r.room} data-focus-key="floor:{JSON.stringify([r.building, r.room])}"
+              aria-label="Room {r.room}, {s.text}{fit ? `. ${fit}` : ''}. Open schedule." title={fit ? `${s.text}. ${fit}` : s.text} onclick={() => openRoom(r.building, r.room)}>
               <span class="num tile-room">{r.room}</span>
               <span class="tile-status">{s.short}</span>
             </button>
