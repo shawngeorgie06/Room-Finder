@@ -134,7 +134,7 @@ const cases = {
     assert.equal(await home.value.text(), 'home');
   },
   async credentials() {
-    for (const path of ['/', '/api/rooms', '/static/map.js']) {
+    for (const path of ['/', '/api/rooms', '/static/icon.svg']) {
       const navigate = path === '/';
       for (const header of ['Authorization', 'Proxy-Authorization', 'X-Upload-Password', 'X-Api-Key', 'X-Access-Token']) {
         assert.equal((await dispatch(path, {navigate, headers: {[header]: 'fixture-only'}})).handled, false, header);
@@ -146,12 +146,12 @@ const cases = {
       assert.equal((await dispatch(path, {navigate, headers: {'Cache-Control': 'no-store'}})).handled, false);
       assert.equal((await dispatch(path, {method: 'POST'})).handled, false);
     }
-    assert.equal((await dispatch('/static/map.js', {headers: {Range: 'bytes=0-9'}})).handled, false);
+    assert.equal((await dispatch('/static/icon.svg', {headers: {Range: 'bytes=0-9'}})).handled, false);
     assert.equal(calls.length, 0);
   },
   async request_credentials_preserved() {
     network = async req => response('public', {headers: req.url.includes('/api/') ? apiHeaders : {}});
-    for (const [path, options] of [['/', {navigate: true}], ['/api/rooms', {}], ['/static/map.js', {}]]) {
+    for (const [path, options] of [['/', {navigate: true}], ['/api/rooms', {}], ['/static/icon.svg', {}]]) {
       const out = await dispatch(path, options);
       assert.equal(out.handled, true);
       const sent = calls.at(-1);
@@ -187,7 +187,7 @@ const cases = {
     offline();
     assert.equal(await (await dispatch('/?saved=1', {navigate: true})).value.text(), 'home');
     assert.equal((await dispatch('/missing', {navigate: true})).handled, false);
-    assert.equal((await dispatch('/static/map.js', {navigate: true})).handled, false);
+    assert.equal((await dispatch('/static/icon.svg', {navigate: true})).handled, false);
   },
   async response_policy() {
     const rejected = [
@@ -200,7 +200,7 @@ const cases = {
       {url: origin + '/bookmarklet'}, {url: 'https://other.test/'},
       {type: 'opaque'}, {type: 'opaqueredirect'}, {type: 'error'}
     ];
-    for (const [path, options] of [['/', {navigate: true}], ['/api/rooms?day=Monday', {}], ['/static/map.js', {}]]) {
+    for (const [path, options] of [['/', {navigate: true}], ['/api/rooms?day=Monday', {}], ['/static/icon.svg', {}]]) {
       for (const props of rejected) {
         stores.clear();
         network = async () => response('not cacheable', props);
@@ -273,7 +273,7 @@ const cases = {
     network = async () => response('public install');
     await lifecycle('install');
     assert.equal(await body('/'), 'public install');
-    assert.equal(await body('/static/map.js'), 'public install');
+    assert.equal(await body('/static/icon.svg'), 'public install');
     for (const call of calls) {
       assert.equal(call.credentials, 'same-origin');
       assert.equal(call.redirect, 'follow');
@@ -317,7 +317,7 @@ const cases = {
     assert.ok(timers.length > 0 && timers.every(ms => ms > 0 && ms <= 8000));
   },
   async cached_response_safety() {
-    for (const [path, options] of [['/', {navigate: true}], ['/api/rooms', {}], ['/static/map.js', {}]]) {
+    for (const [path, options] of [['/', {navigate: true}], ['/api/rooms', {}], ['/static/icon.svg', {}]]) {
       for (const headers of [{'Cache-Control': 'no-store'}, {'Cache-Control': 'private'}]) {
         await seed(path, 'PRIVATE', headers);
         offline();
@@ -329,8 +329,7 @@ const cases = {
   async static_allowlist() {
     const built = vm.runInContext('PRECACHE', context).filter(path => path.startsWith('/static/app/'));
     assert.ok(built.some(path => path.endsWith('.js')) && built.some(path => path.endsWith('.css')), 'built entry is precached');
-    const paths = ['/static/icon-512.png', '/static/icon-512-maskable.png', ...built,
-      '/static/vendor/leaflet/leaflet.css', '/static/vendor/leaflet/images/marker-icon.png'];
+    const paths = ['/static/icon-512.png', '/static/icon-512-maskable.png', ...built];
     for (const path of paths) {
       network = async () => response('public asset');
       assert.equal((await dispatch(path)).handled, true, path);
@@ -347,7 +346,7 @@ const cases = {
     network = () => new Promise(() => {});
     await Promise.race([lifecycle('install'), new Promise((_, reject) =>
       setTimeout(() => reject(new Error('install hung')), 200))]);
-    const out = await Promise.race([dispatch('/static/map.js'), new Promise((_, reject) =>
+    const out = await Promise.race([dispatch('/static/icon.svg'), new Promise((_, reject) =>
       setTimeout(() => reject(new Error('static miss hung')), 200))]);
     assert.ok(out.error || out.value?.type === 'error');
   },
@@ -369,7 +368,7 @@ const cases = {
     }
     failStorage = true;
     network = async () => response('network without storage', {headers: apiHeaders});
-    for (const [path, options] of [['/', {navigate: true}], ['/api/rooms', {}], ['/static/map.js', {}]]) {
+    for (const [path, options] of [['/', {navigate: true}], ['/api/rooms', {}], ['/static/icon.svg', {}]]) {
       const out = await dispatch(path, options);
       assert.equal(await out.value.text(), 'network without storage');
     }

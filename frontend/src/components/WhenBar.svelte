@@ -3,7 +3,8 @@
   import { statusMessage, RETRYABLE, TERMINAL_PHASE } from '../lib/status-text.js';
   import { R } from '../lib/shared.js';
   import Icon from './Icon.svelte';
-  // compact: one light line for the map's floating bar; the status line shows only when something is wrong.
+  // compact: one light line for the map's floating bar. The status line hides
+  // only once a live answer has settled; warnings and notices always show.
   let { compact = false } = $props();
 
   const parts = $derived(contextParts());
@@ -25,14 +26,14 @@
     {#if parts.window}<span class="window">{parts.window}</span>{/if}
     <span class="change">Change <Icon name="chevron" size={16} /></span>
   </button>
-  <div class="line" class:problem={!healthy && phase !== 'loading'} hidden={compact && (healthy || phase === 'loading')}>
+  <div class="line" class:problem={!healthy && phase !== 'loading'} hidden={compact && healthy && phase === 'success'}>
     <span id="data-status-text">{message}{#if healthy && phase === 'success'}<span class="faint">{' · '}next in {seconds}s</span>{/if}{#if phase === 'refreshing'}<span class="updating faint">{' · '}updating</span>{/if}</span>
     {#if RETRYABLE(phase)}<button type="button" class="btn small" onclick={refreshNow}><Icon name="refresh" size={16} />Retry</button>{/if}
     {#if TERMINAL_PHASE(phase)}<button type="button" class="btn small" onclick={editFilters}>Edit filters</button>{/if}
   </div>
 </section>
 
-{#if compact}{:else if stale}
+{#if stale}
   <div class="notice warn"><Icon name="alert" /><p>This schedule is for {info.semester || 'an older semester'}, but {info.expected_semester || 'a new semester'} has started. Rooms may be wrong. <button type="button" class="inline" onclick={() => setView('settings')}>Update it</button></p></div>
 {:else if between}
   <div class="notice info"><Icon name="info" /><p>{info.status === 'future' ? `${info.semester || 'This semester'} hasn't started yet.` : 'Classes are between sessions.'} Rooms follow the weekly class pattern, not the actual calendar.</p></div>
@@ -95,5 +96,7 @@
   .compact .tz { color: var(--text-2); font-size: 12px; }
   .compact .window { font-size: 13px; color: var(--text-2); }
   .compact .change { display: none; }
+  .compact .line { padding: 0 10px 4px; font-size: 12px; }
   .compact .line.problem { font-size: 13px; padding: 6px 10px; }
+  .compact ~ .notice { flex-basis: 100%; margin: 2px 0 0; padding: 8px 10px; font-size: 13px; }
 </style>

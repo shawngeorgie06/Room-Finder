@@ -1,24 +1,76 @@
 <script>
-  // Map first: the campus fills the view; the time and quick filters float on
-  // top, the chosen building's card on the left (bottom on phones), and every
-  // building is in the strip along the bottom so nothing needs the map itself.
+  // The Campus tab: the map fills the view and one panel floats on it, left on
+  // desktop and a sheet on phones. The panel lists every building (the route
+  // that never needs the map), and a row opens that building's full panel, as
+  // the Buildings tab did. A pill on the map is the quick look: it swaps the
+  // list for the building's card, which links to the same full panel.
   import { app, openBuilding, openRoom, selectMapBuilding, clearMapBuilding, SPANS, currentSpan, setSpan, contextParts } from '../lib/app.svelte.js';
-  import { freeCount, fitsQuery, byMostFree, roomStatus } from '../lib/status.js';
+  import { freeCount, fitsQuery, byMostFree, roomStatus, buildingBand } from '../lib/status.js';
+  import { buildingPoint, distanceTo, formatDistance, locationQuality, requestLocation, usablePosition, isPositionStale } from '../lib/geo.js';
   import { panelFloor } from '../lib/search.js';
   import { heatShape } from '../lib/store.js';
   import { announce } from '../lib/announce.js';
+  import { tick } from 'svelte';
   import CampusMap from './CampusMap.svelte';
   import Icon from './Icon.svelte';
   import WhenBar from './WhenBar.svelte';
 
   const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
   let map = $state();
+  let panel = $state();
   let status = $state({ state: 'loading', message: 'Loading map. You can use the building list while waiting.', fallback: true });
   let spanError = $state('');
-  const list = $derived([...app.buildings].sort((a, b) => freeCount(b) - freeCount(a) || a.building.localeCompare(b.building)));
+  let geoNote = $state('');
+  let collapsed = $state(false); // phones: the sheet folded down to show the whole map
   const problem = $derived(!['ready', 'loading'].includes(status.state));
+  // Fit the campus into the part of the map the panel and bar leave visible.
+  const wide = globalThis.matchMedia?.('(min-width: 900px)').matches;
+  const fit = wide ? { top: 90, left: 390, right: 40, bottom: 60 } : { top: 150, left: 60, right: 24, bottom: 60 + Math.round((globalThis.innerHeight || 800) * 0.45) };
   const span = $derived(currentSpan());
 
+  // ── The building list ──
+  const totals = $derived(app.buildings.reduce((t, b) => ({ free: t.free + freeCount(b), all: t.all + b.total_rooms }), { free: 0, all: 0 }));
+  const usable = $derived(usablePosition(app.position, app.now));
+  const distance = b => (usable ? distanceTo(app.position, buildingPoint(b.building_metadata)) : null);
+  const list = $derived.by(() => {
+    const visible = app.hideFull ? app.buildings.filter(b => freeCount(b) > 0) : [...app.buildings];
+    const byFree = (a, b) => freeCount(b) - freeCount(a) || a.building.localeCompare(b.building);
+    if (app.buildingSort === 'distance' && usable) {
+      return visible.sort((a, b) => {
+        const da = distance(a), db = distance(b);
+        if (da === null && db === null) return byFree(a, b);
+        if (da === null) return 1;
+        if (db === null) return -1;
+        return da - db;
+      });
+    }
+    return visible.sort(byFree);
+  });
+
+  async function sortBy(mode) {
+    if (mode === 'distance') {
+      if (!app.position || isPositionStale(app.position, Date.now())) {
+        geoNote = 'Finding your location…';
+        try { app.position = await requestLocation(); }
+        catch (error) {
+          geoNote = error?.code === 1 ? 'Location permission was denied, so buildings stay sorted by most free.' : "Couldn't get your location, so buildings stay sorted by most free.";
+          app.buildingSort = 'free';
+          return;
+        }
+      }
+      const quality = locationQuality(app.position.accuracy);
+      if (quality.tier === 'unusable') { geoNote = `${quality.message} Sorted by most free instead.`; app.buildingSort = 'free'; return; }
+      geoNote = quality.message;
+    } else geoNote = '';
+    app.buildingSort = mode;
+    announce(mode === 'distance' ? 'Buildings sorted by distance.' : 'Buildings sorted by most free rooms.');
+  }
+  function toggleFull() {
+    app.hideFull = !app.hideFull;
+    announce(app.hideFull ? `Showing ${app.buildings.filter(b => freeCount(b) > 0).length} buildings with free rooms.` : `Showing all ${app.buildings.length} buildings.`);
+  }
+
+  // ── The chosen building ──
   const code = $derived(app.mapBuilding);
   const summary = $derived(app.buildings.find(b => b.building === code));
   const rooms = $derived((app.roster || []).filter(r => r.building === code));
@@ -37,30 +89,46 @@
   const nowHour = $derived(Number.parseInt(app.shown?.context?.at ?? '', 10));
   const hourWord = h => `${h % 12 || 12}${h < 12 ? 'a' : 'p'}`;
 
-  function choose(b) {
-    if (app.mapBuilding === b.building) return;
-    selectMapBuilding(b.building);
-    announce(`${b.building_metadata?.name || b.building}: ${freeCount(b)} rooms free.`);
+  let launcher = null; // what opened the card, for focus to return to
+  async function choose(b, from = null) {
+    collapsed = false;
+    launcher = from;
+    if (app.mapBuilding !== b.building) {
+      selectMapBuilding(b.building);
+      announce(`${b.building_metadata?.name || b.building}: ${freeCount(b)} rooms free.`);
+    }
+    // Keyboard focus follows into the card it opened.
+    if (from) { await tick(); panel?.querySelector('.b-head h2')?.focus(); }
   }
+  async function back() {
+    const was = code;
+    clearMapBuilding();
+    await tick();
+    // Back to the pill or row that opened it; a hidden or removed pill falls back to the list row.
+    const pill = launcher?.classList.contains('map-label') ? document.querySelector(`.map-label[data-code="${CSS.escape(was)}"]`) : null;
+    (pill && pill.tabIndex >= 0 ? pill : panel?.querySelector(`[data-focus-key="building:${CSS.escape(was)}"]`))?.focus();
+    launcher = null;
+  }
+  // A quick-filter error belongs to the query it was about; any change clears it.
+  let errorFor = '';
+  $effect.pre(() => { const key = JSON.stringify(app.query); if (key !== errorFor) spanError = ''; });
   function pick(id) {
+    errorFor = JSON.stringify(app.query);
     spanError = setSpan(id);
-    if (!spanError) announce(`Showing rooms free ${SPANS.find(s => s.id === id).label === 'Now' ? 'now' : SPANS.find(s => s.id === id).label}.`);
   }
 </script>
 
-<h1 class="sr-only">Campus map</h1>
-<div class="map-wrap">
-  <CampusMap bind:this={map} buildings={app.buildings} selected={code} onselect={choose} onstatus={s => (status = s)} />
+<h1 class="sr-only">Campus</h1>
+<div class="map-wrap" class:collapsed>
+  <CampusMap bind:this={map} buildings={app.buildings} selected={code} {fit} onselect={(b, button) => choose(b, button)} onstatus={s => (status = s)} />
 
   <div class="float top">
     <div class="bar card">
-      <span class="brand" aria-hidden="true">NJIT Room Finder</span>
-      <span class="rule" aria-hidden="true"></span>
       <WhenBar compact />
       <span class="rule" aria-hidden="true"></span>
       <div class="spans" role="group" aria-label="Free for">
         {#each SPANS as s (s.id)}
-          <button type="button" aria-pressed={span === s.id} onclick={() => pick(s.id)}>{s.label}</button>
+          <button type="button" aria-pressed={span === s.id} onclick={() => pick(s.id)}>{s.id === 'now' && parts.preview ? 'At start' : s.label}</button>
         {/each}
       </div>
     </div>
@@ -72,61 +140,104 @@
     {/if}
   </div>
 
-  {#if code}
-    <section class="card building" aria-label="{summary?.building_metadata?.name || code}">
-      <header class="b-head">
-        <div class="b-ident">
-          <h2>{summary?.building_metadata?.name || code}</h2>
-          <p class="muted">{code}{floors.length ? ` · Floors ${floors.join(', ')}` : ''}</p>
-        </div>
-        <span class="open mono">{open.length} open</span>
-        <button type="button" class="icon-btn close" aria-label="Close {code}" onclick={clearMapBuilding}><Icon name="close" size={18} /></button>
-      </header>
+  <div class="card panel" bind:this={panel}>
+    <button type="button" class="handle" aria-expanded={!collapsed} onclick={() => (collapsed = !collapsed)}>
+      <span class="grip" aria-hidden="true"></span>
+      <span class="sr-only">{collapsed ? 'Show the building list' : 'Show the whole map'}</span>
+    </button>
 
-      <div class="hours">
-        <p class="h-label"><span>Rooms in use by hour (8a–9p)</span>{#if Number.isFinite(nowHour)}<span class="mono">{parts.lead === 'Now' ? 'Now' : 'At'}: {hourWord(nowHour)}</span>{/if}</p>
-        {#if hours.length}
-          <div class="bars" role="img" aria-label="Rooms in use each hour on {parts.day}, 8 AM to 9 PM">
-            {#each hours as x (x.h)}
-              <span class="bar-h" class:now={x.h === nowHour} style="--l:{heat.total_rooms ? x.n / heat.total_rooms : 0}" title="{hourWord(x.h)}: {x.n} of {heat.total_rooms} rooms in use"></span>
-            {/each}
+    {#if code}
+      <section class="building" aria-label="{summary?.building_metadata?.name || code}">
+        <header class="b-head">
+          <button type="button" class="icon-btn back" aria-label="Back to all buildings" onclick={back}><Icon name="back" size={20} /></button>
+          <div class="b-ident">
+            <h2 tabindex="-1">{summary?.building_metadata?.name || code}</h2>
+            <p class="muted">{code}{floors.length ? ` · Floors ${floors.join(', ')}` : ''}</p>
           </div>
-        {:else}
-          <p class="faint h-wait">{app.data.busy ? 'Loading the day…' : 'Hourly use unavailable.'}</p>
-        {/if}
-      </div>
+          <span class="open mono">{open.length} open</span>
+        </header>
 
-      {#if open.length}
-        <ul class="b-rooms">
-          {#each open.slice(0, 4) as r (r.room)}
-            {@const s = roomStatus(r, app.soon)}
-            <li><button type="button" class="b-room" onclick={() => openRoom(r.building, r.room)} aria-label="Room {r.room}, {s.text}. Open schedule.">
-              <span class="mono num-room">{r.room}</span>
-              <span class="meta">{floorWord(panelFloor(r))}{r.capacity ? ` · Cap ${r.capacity}` : ''}</span>
-              <span class="until {s.kind}">{s.kind === 'free' && r.minutes_until_next === null ? 'Until close' : s.short}</span>
-            </button></li>
-          {/each}
-        </ul>
-      {:else}
-        <p class="muted none">{app.roster ? 'No rooms here are free for this time.' : 'Loading rooms…'}</p>
-      {/if}
-      <div class="b-foot">
-        <button type="button" class="btn primary cta" onclick={() => openBuilding(code)} data-focus-key="map-all:{code}">
-          {open.length ? `All ${open.length} open ${open.length === 1 ? 'room' : 'rooms'} in ${code}` : `All rooms in ${code}`}
-        </button>
-      </div>
-    </section>
-  {/if}
+        <div class="hours">
+          <p class="h-label"><span>Rooms in use by hour (8a–9p)</span>{#if Number.isFinite(nowHour)}<span class="mono">{parts.lead === 'Now' ? 'Now' : 'At'}: {hourWord(nowHour)}</span>{/if}</p>
+          {#if hours.length}
+            <div class="bars" aria-hidden="true">
+              {#each hours as x (x.h)}
+                <span class="bar-h" class:now={x.h === nowHour} style="--l:{heat.total_rooms ? x.n / heat.total_rooms : 0}" title="{hourWord(x.h)}: {x.n} of {heat.total_rooms} rooms in use"></span>
+              {/each}
+            </div>
+            <p class="sr-only">Rooms in use on {parts.day}: {hours.map(x => `${hourWord(x.h)} ${x.n} of ${heat.total_rooms}`).join(', ')}.</p>
+          {:else}
+            <p class="faint h-wait">{app.data.busy ? 'Loading the day…' : 'Hourly use unavailable.'}</p>
+          {/if}
+        </div>
 
-  <section class="strip card" aria-label="Building list">
-    {#if !list.length}<p class="muted empty">{app.shown ? 'No buildings.' : app.data.phase === 'loading' ? 'Loading buildings…' : 'Buildings will appear once the schedule loads.'}</p>{/if}
-    <ul>
-      {#each list as b (b.building)}
-        <li><button type="button" class="pill mono" aria-pressed={code === b.building} data-focus-key="map-building:{b.building}"
-          aria-label="{b.building}{b.building_metadata?.name ? `, ${b.building_metadata.name}` : ''}: {freeCount(b)} of {b.total_rooms} free" onclick={() => choose(b)}>{b.building} · {freeCount(b)}</button></li>
-      {/each}
-    </ul>
-  </section>
+        <div class="scroll">
+          {#if open.length}
+            <ul class="b-rooms">
+              {#each open.slice(0, 6) as r (r.room)}
+                {@const s = roomStatus(r, app.soon)}
+                <li><button type="button" class="b-room" onclick={() => openRoom(r.building, r.room)} aria-label="Room {r.room}, {s.text}. Open schedule.">
+                  <span class="mono num-room">{r.room}</span>
+                  <span class="meta">{floorWord(panelFloor(r))}{r.capacity ? ` · Cap ${r.capacity}` : ''}</span>
+                  <span class="until {s.kind}">{s.kind === 'free' && r.minutes_until_next === null ? 'Until close' : s.short}</span>
+                </button></li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="muted none">{app.roster ? 'No rooms here are free for this time.' : 'Loading rooms…'}</p>
+          {/if}
+        </div>
+        <div class="b-foot">
+          <button type="button" class="btn primary cta" onclick={() => openBuilding(code)} data-focus-key="map-all:{code}">
+            {open.length ? `All ${open.length} open ${open.length === 1 ? 'room' : 'rooms'} in ${code}` : `All rooms in ${code}`}
+          </button>
+        </div>
+      </section>
+    {:else}
+      <section class="buildings" aria-label="Building list">
+        <header class="l-head">
+          <h2>Buildings</h2>
+          <span class="totals muted"><strong class="num">{app.shown ? totals.free : '–'}</strong> of {app.shown ? totals.all : '–'} rooms free</span>
+        </header>
+        <div class="controls">
+          <div class="segmented" role="group" aria-label="Sort buildings">
+            <button type="button" aria-pressed={app.buildingSort === 'free'} onclick={() => sortBy('free')}>Most free</button>
+            <button type="button" aria-pressed={app.buildingSort === 'distance'} onclick={() => sortBy('distance')}>Nearest</button>
+          </div>
+          <label class="check"><input type="checkbox" checked={app.hideFull} onchange={toggleFull} data-focus-key="hide-full" />Hide full</label>
+        </div>
+        {#if geoNote}<p class="geo muted">{geoNote}</p>{/if}
+        <div class="scroll">
+          <button type="button" class="finder" onclick={() => (app.finderOpen = true)} data-focus-key="finder">
+            <span class="finder-icon"><Icon name="search" size={18} /></span>
+            <span class="f-main"><span class="f-title">Find a free room</span><span class="f-sub">Best matches for this time, by how long they stay free</span></span>
+            <Icon name="chevron" size={18} />
+          </button>
+          <div id="buildings-list">
+            {#if !app.shown}
+              <p class="muted none">{app.data.phase === 'loading' ? 'Loading buildings…' : 'Buildings will appear once the schedule loads.'}</p>
+            {:else if !list.length}
+              <p class="muted none">No building has a free room at this time.</p>
+            {:else}
+              <ul class="b-list">
+                {#each list as b (b.building)}
+                  {@const band = buildingBand(b)}
+                  {@const d = distance(b)}
+                  <li><button type="button" class="b-row" data-focus-key="building:{b.building}" onclick={() => openBuilding(b.building)}
+                    aria-label="{b.building_metadata?.name || b.building}, {freeCount(b)} of {b.total_rooms} rooms free{d !== null ? `, ${formatDistance(d)}` : ''}">
+                    <span class="code mono">{b.building}</span>
+                    <span class="name">{b.building_metadata?.name || b.building}{#if d !== null}<span class="faint">{' · '}{formatDistance(d)}</span>{/if}
+                      <span class="meter" aria-hidden="true"><span class={band.kind} style="width:{b.total_rooms ? (freeCount(b) / b.total_rooms) * 100 : 0}%"></span></span></span>
+                    <span class="count"><span class="mono n">{freeCount(b)}</span><span class="faint of">of {b.total_rooms}</span></span>
+                  </button></li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+        </div>
+      </section>
+    {/if}
+  </div>
 </div>
 
 <style>
@@ -134,18 +245,15 @@
   .map-wrap {
     position: relative; isolation: isolate; overflow: hidden;
     height: calc(100dvh - var(--topbar-h) - var(--tabbar-h) - env(safe-area-inset-top) - env(safe-area-inset-bottom));
-    min-height: 420px;
-    --strip-h: 64px;
+    min-height: 460px;
   }
-  .map-wrap :global(.leaflet-bottom) { bottom: var(--strip-h); }
   .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); }
   /* Above Leaflet's controls (z-index 1000). */
   .float { position: absolute; z-index: 1001; display: grid; gap: 8px; justify-items: start; pointer-events: none; }
   .float > * { pointer-events: auto; }
   .top { top: 10px; left: 10px; right: 10px; }
 
-  .bar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; max-width: 100%; padding: 5px 6px 5px 14px; }
-  .brand { font-weight: 800; font-size: 15px; letter-spacing: -0.02em; white-space: nowrap; }
+  .bar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; max-width: 100%; padding: 5px 6px; }
   .rule { width: 1px; height: 20px; background: var(--line); }
   .spans { display: flex; gap: 2px; }
   .spans button {
@@ -159,27 +267,72 @@
   .map-status { background: var(--soon-soft); }
   .map-status p { margin: 0; flex: 1; }
 
-  /* The chosen building. */
-  .building {
-    position: absolute; z-index: 1002; left: 8px; right: 8px; bottom: calc(var(--strip-h) + 4px);
-    display: flex; flex-direction: column; max-height: 58%; overflow: hidden;
+  /* The panel: a sheet on phones, a column on desktop. */
+  .panel {
+    position: absolute; z-index: 1002; left: 0; right: 0; bottom: 0; height: 52%;
+    display: flex; flex-direction: column; overflow: hidden;
+    border-radius: 18px 18px 0 0; border-bottom: 0; transition: height 0.25s ease;
   }
-  .b-head { display: flex; align-items: flex-start; gap: 8px; padding: 14px 6px 0 16px; }
-  .b-ident { flex: 1; min-width: 0; }
-  .b-ident h2 { font-size: 19px; font-weight: 800; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+  .collapsed .panel { height: 30px; }
+  /* Zoom buttons and credits sit above the sheet, never under it. */
+  .map-wrap :global(.maplibregl-ctrl-bottom-left), .map-wrap :global(.maplibregl-ctrl-bottom-right) { bottom: 52%; transition: bottom 0.25s ease; }
+  /* Credits wrap rather than run under the zoom buttons on narrow screens. */
+  .map-wrap :global(.maplibregl-ctrl-bottom-right .maplibregl-ctrl-attrib) { max-width: calc(100vw - 64px); }
+  .collapsed :global(.maplibregl-ctrl-bottom-left), .collapsed :global(.maplibregl-ctrl-bottom-right) { bottom: 30px; }
+  .handle { display: grid; place-items: center; flex: none; height: 22px; border: 0; background: transparent; padding: 0; }
+  .grip { width: 38px; height: 5px; border-radius: 3px; background: var(--line-strong); }
+  .collapsed .panel > section { visibility: hidden; }
+  .panel > section { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+
+  .l-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 2px 16px 8px; }
+  .l-head h2 { font-size: 19px; font-weight: 800; letter-spacing: -0.02em; }
+  .totals { font-size: 13px; white-space: nowrap; }
+  .totals strong { color: var(--text); font-weight: 800; }
+  .controls { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 16px 10px; border-bottom: 1px solid var(--line); }
+  .check { min-height: 40px; font-size: 14px; }
+  .check input { width: 18px; height: 18px; }
+  .geo { margin: 8px 16px 0; font-size: 13px; }
+  .finder {
+    display: flex; align-items: center; gap: 12px; width: calc(100% - 20px); margin: 10px 10px 4px; padding: 10px 12px;
+    border: 1px solid var(--line); border-radius: 12px; background: var(--surface); text-align: left; color: var(--text-2);
+  }
+  .finder:hover { background: var(--surface-2); }
+  .finder-icon { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--brand); color: var(--on-brand); }
+  .f-main { flex: 1; min-width: 0; display: grid; }
+  .f-title { font-weight: 700; color: var(--text); }
+  .f-sub { font-size: 12px; }
+  .b-list { list-style: none; margin: 0; padding: 0 0 8px; }
+  .b-list li + li .b-row { border-top: 1px solid var(--line); }
+  .b-row {
+    display: flex; align-items: center; gap: 12px; width: 100%; min-height: 58px; padding: 10px 16px;
+    border: 0; background: transparent; text-align: left;
+  }
+  .b-row:hover { background: var(--surface-2); }
+  .code { flex: none; width: 3.6em; font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
+  .name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+  .meter { display: block; height: 4px; margin-top: 6px; border-radius: 2px; background: var(--surface-2); overflow: hidden; }
+  .meter span { display: block; height: 100%; border-radius: 2px; background: var(--free-dot); }
+  .meter .soon { background: var(--soon-dot); }
+  .meter .busy { background: var(--busy-dot); }
+  .count { flex: none; display: grid; justify-items: end; }
+  .n { font-size: 16px; font-weight: 700; }
+  .of { font-size: 12px; }
+
+  .b-head { display: flex; align-items: flex-start; gap: 4px; padding: 0 16px 0 6px; }
+  .back { flex: none; width: 40px; height: 40px; }
+  .b-ident { flex: 1; min-width: 0; padding-top: 6px; }
+  .b-ident h2 { font-size: 19px; font-weight: 800; letter-spacing: -0.02em; overflow-wrap: anywhere; outline: none; }
   .b-ident p { margin: 2px 0 0; font-size: 13px; }
-  .open { flex: none; padding-top: 3px; font-size: 13px; font-weight: 700; }
-  .close { width: 36px; height: 36px; margin-top: -4px; }
-  .hours { padding: 12px 16px 12px; border-bottom: 1px solid var(--line); }
+  .open { flex: none; padding-top: 9px; font-size: 13px; font-weight: 700; }
+  .hours { padding: 12px 16px; border-bottom: 1px solid var(--line); }
   .h-label { display: flex; justify-content: space-between; gap: 8px; margin: 0 0 8px; font-size: 12px; color: var(--text-2); }
   .bars { display: flex; align-items: flex-end; gap: 4px; height: 30px; }
-  .bar-h {
-    flex: 1; height: calc(6px + var(--l) * 24px); border-radius: 2px;
-    background: color-mix(in srgb, var(--text-2) calc(25% + var(--l) * 60%), var(--surface-2));
-  }
+  /* Solid fills: height carries the value, and every bar keeps 3:1 against the card. */
+  .bar-h { flex: 1; height: calc(6px + var(--l) * 24px); border-radius: 2px; background: var(--text-3); }
   .bar-h.now { background: var(--accent-text); }
   .h-wait { margin: 0; font-size: 13px; min-height: 30px; }
-  .b-rooms { list-style: none; margin: 0; padding: 0; overflow-y: auto; }
+  .b-rooms { list-style: none; margin: 0; padding: 0; }
   .b-rooms li + li { border-top: 1px solid var(--line); }
   .b-room {
     display: flex; align-items: baseline; gap: 10px; width: 100%; min-height: 44px; padding: 10px 16px;
@@ -191,33 +344,22 @@
   .until { flex: none; font-size: 13px; color: var(--text-2); }
   .until.soon { color: var(--soon); }
   .none { margin: 0; padding: 14px 16px; font-size: 14px; }
-  .b-foot { padding: 10px 12px 12px; border-top: 1px solid var(--line); }
-  .cta { width: 100%; min-height: 42px; border-radius: 10px; background: var(--accent-text); border-color: var(--accent-text); color: #fff; font-size: 14px; }
-  @media (prefers-color-scheme: dark) { .cta { color: #0d1626; } }
-
-  /* Every building, also the keyboard and no-map route. */
-  .strip { position: absolute; z-index: 1001; left: 8px; right: 8px; bottom: 8px; padding: 6px; }
-  .strip ul { display: flex; gap: 2px; margin: 0; padding: 0; list-style: none; overflow-x: auto; scrollbar-width: none; }
-  .strip ul::-webkit-scrollbar { display: none; }
-  .pill {
-    flex: none; min-height: 38px; padding: 0 12px; border: 0; border-radius: 9px; background: transparent;
-    color: var(--text); font-size: 13px; font-weight: 700; white-space: nowrap;
-  }
-  .pill:hover { background: var(--surface-2); }
-  .pill[aria-pressed='true'] { background: var(--ink); color: var(--on-ink); }
-  @media (prefers-color-scheme: dark) { .pill[aria-pressed='true'] { background: var(--text); color: var(--bg); } }
-  .empty { margin: 0; padding: 8px 10px; font-size: 13px; }
+  .b-foot { flex: none; padding: 10px 12px 12px; border-top: 1px solid var(--line); }
+  .cta { width: 100%; min-height: 42px; border-radius: 10px; background: var(--cta); border-color: var(--cta); color: var(--on-cta); font-size: 14px; }
 
   @media (max-width: 899px) {
-    .brand, .rule { display: none; }
+    .rule { display: none; }
     .bar { padding-left: 6px; }
-    .b-rooms li:nth-child(n + 4) { display: none; } /* three on a phone; the button lists them all */
   }
   @media (min-width: 900px) {
-    .map-wrap { height: 100dvh; --strip-h: 0px; }
-    .map-wrap :global(.leaflet-bottom.leaflet-left) { bottom: 8px; left: 8px; }
-    .top { top: 16px; left: 16px; right: auto; max-width: calc(100% - 32px); }
-    .building { left: 16px; right: auto; top: 84px; bottom: auto; width: 340px; max-height: calc(100% - 160px); }
-    .strip { left: auto; right: 16px; bottom: 16px; max-width: min(640px, calc(100% - 420px)); }
+    .map-wrap { height: 100dvh; }
+    .top { top: 16px; left: 376px; right: auto; max-width: calc(100% - 392px); }
+    .panel { left: 16px; right: auto; top: 16px; bottom: auto; width: 344px; height: auto; max-height: calc(100% - 32px); border-radius: 14px; border-bottom: 1px solid var(--line); }
+    .handle { display: none; }
+    .collapsed .panel > section { visibility: visible; }
+    .l-head, .b-head { padding-top: 12px; }
+    .map-wrap :global(.maplibregl-ctrl-bottom-left), .map-wrap :global(.maplibregl-ctrl-bottom-right),
+    .collapsed :global(.maplibregl-ctrl-bottom-left), .collapsed :global(.maplibregl-ctrl-bottom-right) { bottom: 0; }
+    .map-wrap :global(.maplibregl-ctrl-bottom-left) { left: 368px; }
   }
 </style>

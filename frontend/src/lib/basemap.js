@@ -1,0 +1,74 @@
+// The campus basemap: OpenFreeMap vector tiles drawn by MapLibre GL, with no
+// text of its own. Building pills are the only labels, so street names, POIs
+// and shields (every symbol layer) are removed from the style, and a few fills
+// are retinted to the app's warm palette. MapLibre is a separate chunk,
+// loaded the first time a map is shown.
+//
+// OpenFreeMap: free, no API key, no registration (https://openfreemap.org).
+// Data © OpenMapTiles © OpenStreetMap contributors; credited in the map.
+
+export const STYLE_URL = { light: 'https://tiles.openfreemap.org/styles/positron', dark: 'https://tiles.openfreemap.org/styles/dark' };
+
+export const ATTRIBUTION = [
+  '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>',
+  '<a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">© OpenMapTiles</a>',
+  '<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>',
+];
+
+const TINTS = {
+  light: { background: '#f1eee7', building: '#e3dfd5', water: '#cfdce4', park: '#dfe6d3', landuse_park: '#dfe6d3', landuse_residential: '#ece8e0' },
+  dark: { background: '#16171a', building: '#24262b', water: '#18222b', park: '#1a231c', landuse_park: '#1a231c', landuse_residential: '#1a1b1f' },
+};
+
+let lib = null;
+export function loadMapLibre() {
+  lib ??= Promise.all([import('maplibre-gl'), import('maplibre-gl/dist/maplibre-gl-worker.mjs?url'), import('maplibre-gl/dist/maplibre-gl.css')])
+    .then(([mod, worker]) => {
+      const maplibre = mod.default ?? mod;
+      // MapLibre 6 parses tiles in a module worker; the build emits it as its own hashed file.
+      maplibre.setWorkerUrl(worker.default);
+      return maplibre;
+    })
+    .catch(error => { lib = null; throw error; });
+  return lib;
+}
+
+/** The style without text: no symbol layers, no sprite or glyphs to fetch, credits moved to the control. */
+export function quietStyle(style, theme = 'light') {
+  const tint = TINTS[theme] || TINTS.light;
+  const layers = (style.layers || []).filter(layer => layer.type !== 'symbol').map(layer => {
+    const colour = tint[layer.id];
+    if (!colour) return layer;
+    const key = layer.type === 'background' ? 'background-color' : layer.type === 'fill' ? 'fill-color' : null;
+    return key ? { ...layer, paint: { ...layer.paint, [key]: colour } } : layer;
+  });
+  const sources = Object.fromEntries(Object.entries(style.sources || {}).map(([id, source]) => [id, { ...source, attribution: '' }]));
+  const { sprite, glyphs, ...rest } = style;
+  return { ...rest, sources, layers };
+}
+
+/** Used when the real style cannot load: a plain ground, so the pills still sit in place. */
+export const blankStyle = theme => ({ version: 8, sources: {}, layers: [{ id: 'background', type: 'background', paint: { 'background-color': TINTS[theme]?.background || TINTS.light.background } }] });
+
+export async function fetchStyle(theme, signal) {
+  const response = await fetch(STYLE_URL[theme] || STYLE_URL.light, { signal, credentials: 'omit' });
+  if (!response.ok) throw new Error(`Map style returned ${response.status}`);
+  return quietStyle(await response.json(), theme);
+}
+
+export function supportsWebGL() {
+  try {
+    const canvas = document.createElement('canvas');
+    return !!(canvas.getContext('webgl2') || canvas.getContext('webgl'));
+  } catch { return false; }
+}
+
+export const MESSAGES = {
+  loading: 'Loading map. You can use the building list while waiting.',
+  ready: 'Map ready. Building points are approximate, not verified entrances.',
+  offline: 'You are offline. Use the building list; the map may be unavailable.',
+  'base-error': 'The map could not load. Retry or use the building list to find rooms.',
+  timeout: 'Map loading timed out. Retry or use the building list to find rooms.',
+  unavailable: 'Map unavailable. Use the building list to find rooms.',
+};
+export const status = state => ({ state, message: MESSAGES[state], fallback: state !== 'ready' });

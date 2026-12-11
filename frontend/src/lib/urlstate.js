@@ -3,7 +3,8 @@
 import { R } from './shared.js';
 import { DEFAULT_SOON } from './status.js';
 
-export const VIEWS = ['dashboard', 'rooms', 'map', 'settings'];
+// 'dashboard' is the Campus tab: the map and the building list together.
+export const VIEWS = ['dashboard', 'rooms', 'settings'];
 
 /** The server reads `for` with int() and floors it at 0; mirror that so the
  * client never rejects a duration the server would accept. */
@@ -40,7 +41,7 @@ export function roomParams(target) {
 export function readURL(search) {
   const params = new URLSearchParams(search);
   let view = params.get('view') || 'dashboard';
-  if (view === 'buildings') view = 'dashboard';
+  if (view === 'buildings' || view === 'map') view = 'dashboard'; // links from before the tabs merged
   if (!VIEWS.includes(view)) view = 'dashboard';
   const soonRaw = Number(params.get('soon'));
   return {

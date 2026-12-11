@@ -5,28 +5,23 @@
  * The /static/app/ entries are the hashed Vite build, written by `npm run build`
  * (scripts/sync-precache.js); the fingerprint then covers their bytes.
  */
-const CACHE_VERSION = 'room-finder-v15-274d921ec602c0875b178b0c70012a7fbb3a398cafc9ed6950912f79771c89d8';
+const CACHE_VERSION = 'room-finder-v15-323868f9b1c3003e3633a5177e655ff8cc3d782352fafca8853f0fbf29f73807';
 const FETCH_TIMEOUT_MS = 8000;
 const PRECACHE = [
   '/',
-  '/static/app/assets/main-BP8QR5Ur.js',
-  '/static/app/assets/main-C6h88olq.css',
+  '/static/app/assets/main-CP9uiFin.js',
+  '/static/app/assets/main-DBauZV0Z.css',
+  '/static/app/assets/maplibre-gl-CqMPE3lg.js',
+  '/static/app/assets/maplibre-gl-worker-B9FtPRkf.mjs',
+  '/static/app/assets/maplibre-gl-worker-CvIbCErS.js',
   '/static/app/assets/overpass-latin-wght-normal-qAR8M_co.woff2',
   '/static/app/assets/overpass-mono-latin-400-normal-VINZG6Js.woff2',
   '/static/app/assets/overpass-mono-latin-700-normal-D6nRBrbd.woff2',
-  '/static/map.js',
   '/static/manifest.json',
   '/static/icon.svg',
   '/static/icon-512.png',
   '/static/icon-512-maskable.png',
   '/static/apple-touch-icon.png',
-  '/static/vendor/leaflet/leaflet.js',
-  '/static/vendor/leaflet/leaflet.css',
-  '/static/vendor/leaflet/images/layers-2x.png',
-  '/static/vendor/leaflet/images/layers.png',
-  '/static/vendor/leaflet/images/marker-icon-2x.png',
-  '/static/vendor/leaflet/images/marker-icon.png',
-  '/static/vendor/leaflet/images/marker-shadow.png',
 ];
 const STATIC_PATHS = new Set(PRECACHE.slice(1));
 const HOME_QUERY = new Set([

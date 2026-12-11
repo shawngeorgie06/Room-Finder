@@ -4,7 +4,6 @@
   import Icon from './Icon.svelte';
   import Search from './Search.svelte';
   import Sheet from './Sheet.svelte';
-  import HomeView from './HomeView.svelte';
   import RoomsView from './RoomsView.svelte';
   import MapView from './MapView.svelte';
   import SettingsView from './SettingsView.svelte';
@@ -15,9 +14,8 @@
   import CookieBanner from './CookieBanner.svelte';
 
   const tabs = [
-    { view: 'dashboard', label: 'Buildings', icon: 'buildings' },
+    { view: 'dashboard', label: 'Campus', icon: 'map' },
     { view: 'rooms', label: 'Rooms', icon: 'rooms' },
-    { view: 'map', label: 'Map', icon: 'map' },
     { view: 'settings', label: 'Settings', icon: 'settings' },
   ];
   const title = $derived(tabs.find(t => t.view === app.view)?.label || 'Room Finder');
@@ -69,11 +67,10 @@
   </div>
 </aside>
 
-<main id="content" tabindex="-1" class:full={app.view === 'map'}>
+<main id="content" tabindex="-1" class:full={app.view === 'dashboard'}>
   {#if app.view === 'rooms'}<RoomsView />
-  {:else if app.view === 'map'}<MapView />
   {:else if app.view === 'settings'}<SettingsView />
-  {:else}<HomeView />{/if}
+  {:else}<MapView />{/if}
 </main>
 
 <nav class="tabbar" aria-label="Primary">

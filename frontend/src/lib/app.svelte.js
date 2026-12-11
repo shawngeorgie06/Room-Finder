@@ -68,9 +68,8 @@ export function contextParts(snapshot = app.shown, query = app.query) {
   const stale = snapshot && (snapshot.offline || !['success', 'empty', 'refreshing', 'loading'].includes(app.data.phase));
   const lead = preview ? 'Planning for' : stale ? 'Last known' : 'Now';
   const q = snapshot?.query || query;
-  const window = q.until === '23:59' ? 'for the rest of the day'
-    : q.until ? `until ${clockFromHHMM(q.until)}` : q.for ? `for ${duration(q.for)} or more` : '';
-  return { lead, day, time: clockFromHHMM(at), window, preview, offline: !!stale };
+  const window = q.until ? `until ${clockFromHHMM(q.until)}` : q.for ? `for ${duration(q.for)} or more` : '';
+  return { lead, day, time: clockFromHHMM(at), time24: at, window, preview, offline: !!stale };
 }
 
 export function contextSentence(snapshot, query) {
@@ -83,7 +82,7 @@ export const buildingName = code => app.names.get(code) || '';
 
 // ── Actions ──────────────────────────────────────────────────────────────
 export function setView(view) {
-  if (view !== 'map' && app.mapBuilding) clearMapBuilding();
+  if (view !== 'dashboard' && app.mapBuilding) clearMapBuilding();
   app.view = view;
   if (view === 'rooms' && app.searchOpen) app.searchOpen = false;
 }
@@ -113,13 +112,15 @@ export function closeRoom() {
 
 export function openBuilding(code) {
   app.building = code;
-  store.setTarget({ building: code });
+  // Opening the panel is an opening even when the map's card already targets
+  // this building (invariant 9): its rows and week are asked for again.
+  store.setTarget({ building: code }, { reopen: ['building'] });
 }
 
 export function closeBuilding() {
   app.building = '';
   // Back on the map, the card's building stays the target (its heatmap and counts).
-  store.setTarget({ building: app.view === 'map' ? app.mapBuilding : '' });
+  store.setTarget({ building: app.view === 'dashboard' ? app.mapBuilding : '' });
 }
 
 /** Pick a building on the map: the store targets it (heatmap included), no panel opens. */
@@ -133,7 +134,7 @@ export function clearMapBuilding() {
   if (!app.building) store.setTarget({ building: '' });
 }
 
-/** The map's quick filters: free now, for 30 or 60 minutes, or for the rest of the day. */
+/** The map's quick filters: free from the start time, for 30 or 60 minutes, or until 11:59 PM. */
 export const SPANS = [
   { id: 'now', label: 'Now' },
   { id: '30', label: '30m+' },
@@ -152,6 +153,11 @@ export function setSpan(id) {
   if (id === '30') base.for = 30;
   if (id === '60') base.for = 60;
   if (id === 'day') base.until = '23:59';
+  // A duration may not run past midnight: the server rejects it, so say so here.
+  const start = toMinutes(base.at || contextParts().time24);
+  if (base.for && start !== null && start + base.for > 24 * 60) {
+    return `Only ${duration(24 * 60 - start)} are left in the day after ${clockFromHHMM(base.at || contextParts().time24)}. Pick a shorter time or an earlier start.`;
+  }
   return applyQuery(base);
 }
 
@@ -205,7 +211,20 @@ store.subscribe(state => {
 });
 
 // ── Start-up ─────────────────────────────────────────────────────────────
+/** Back and Forward within the page (e.g. after the skip link's #content): the URL wins. */
+function applyURL() {
+  const next = readURL(location.search);
+  app.view = next.view;
+  app.freeAllDay = next.freeAllDay;
+  app.saved = next.saved;
+  app.soon = next.soon;
+  app.room = next.room;
+  if (next.view !== 'dashboard') app.mapBuilding = '';
+  store.setTarget({ query: next.query, room: next.room, building: app.building || app.mapBuilding || '' });
+}
+
 export function start() {
+  window.addEventListener('popstate', applyURL);
   $effect.root(() => {
     $effect(() => {
       const url = writeURL({ view: app.view, query: app.query, freeAllDay: app.freeAllDay, saved: app.saved, soon: app.soon, room: app.room });

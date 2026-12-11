@@ -32,6 +32,8 @@
   --brand: #d0202f;
   --brand-soft: #fbe4e3;
   --on-brand: #ffffff;
+  --cta: #1f4f8f;
+  --on-cta: #ffffff;
   --accent: #17181c;
   --accent-text: #1f4f8f;
   --accent-soft: #e4ebf5;
@@ -72,6 +74,8 @@
     --brand: #ff5a5f;
     --brand-soft: #3a1a1c;
     --on-brand: #111214;
+    --cta: #93b8ee;
+    --on-cta: #0d1626;
     --accent: #efece4;
     --accent-text: #93b8ee;
     --accent-soft: #1d2a3f;
@@ -211,34 +215,29 @@ button.row:active, a.row:active { background: var(--line); }
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
 
-/* Leaflet: OSM standard tiles, quietened into a neutral basemap so the
-   building pills carry the colour. Doubled class: leaflet.css loads later. */
-.leaflet-container.leaflet-container { font: 13px var(--font); background: #ecebe6; }
-.leaflet-tile-pane { filter: saturate(0.22) brightness(1.05) contrast(0.92); }
-.leaflet-control-attribution.leaflet-control-attribution { background: rgb(255 255 255 / 0.8); border-radius: 6px 0 0 0; font-size: 11px; }
-.leaflet-bar.leaflet-bar { border: 0; border-radius: 10px; overflow: hidden; box-shadow: var(--shadow); }
-.leaflet-bar.leaflet-bar a { width: 36px; height: 36px; line-height: 36px; background: var(--surface); color: var(--text); border-color: var(--line); font-weight: 400; }
-.leaflet-bar.leaflet-bar a:hover { background: var(--surface-2); }
+/* MapLibre controls, matched to the floating cards. Doubled classes beat
+   maplibre-gl.css, which loads later with the map chunk. */
+.maplibregl-map.maplibregl-map { font: 12px var(--font); }
+/* Controls and credits stay above the building pills. */
+.maplibregl-ctrl-bottom-left.maplibregl-ctrl-bottom-left, .maplibregl-ctrl-bottom-right.maplibregl-ctrl-bottom-right { z-index: 10; }
+.maplibregl-ctrl-group.maplibregl-ctrl-group { border-radius: 10px; overflow: hidden; background: var(--surface); box-shadow: var(--shadow); }
+.maplibregl-ctrl-group.maplibregl-ctrl-group button { width: 36px; height: 36px; }
+.maplibregl-ctrl-group.maplibregl-ctrl-group button + button { border-top: 1px solid var(--line); }
+.maplibregl-ctrl-group.maplibregl-ctrl-group button:hover { background-color: var(--surface-2); }
+.maplibregl-ctrl-attrib.maplibregl-ctrl-attrib { background: color-mix(in srgb, var(--surface) 82%, transparent); color: var(--text-2); border-radius: 6px 0 0 0; }
+.maplibregl-ctrl-attrib.maplibregl-ctrl-attrib a { color: var(--text-2); white-space: nowrap; }
 @media (prefers-color-scheme: dark) {
-  .leaflet-container.leaflet-container { background: #1b1c1f; }
-  .leaflet-tile-pane { filter: brightness(0.7) contrast(1.1) saturate(0.15) invert(0.92) hue-rotate(180deg); }
-  .leaflet-control-attribution.leaflet-control-attribution { background: rgb(26 27 31 / 0.85); color: var(--text-2); }
-  .leaflet-control-attribution a { color: var(--accent-text); }
+  .maplibregl-ctrl-group.maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
 }
-/* Building pills. data-place is where declutter() put the pill relative to its point. */
-.map-pin { outline: none; }
-.map-pin.on-top { z-index: 1000 !important; }
+/* Building pills: native buttons, the only text on the map. */
 .map-label {
-  display: inline-block; transform: translate(-50%, -50%); padding: 5px 10px 4px; border-radius: 999px;
+  display: inline-block; padding: 6px 11px 5px; border: 0; border-radius: 999px;
   background: var(--surface); color: var(--text); font: 700 13px/1.2 var(--font); white-space: nowrap;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12), 0 4px 12px rgb(0 0 0 / 0.12); cursor: pointer;
-  transition: background-color 0.15s, color 0.15s, transform 0.15s;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.14), 0 4px 14px rgb(0 0 0 / 0.12); cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
 }
 .map-label[data-band='busy'] { color: var(--text-2); }
-.map-label.selected { background: var(--ink); color: var(--on-ink); }
-@media (prefers-color-scheme: dark) { .map-label.selected { background: var(--text); color: var(--bg); } }
-.map-pin:hover .map-label:not(.selected) { background: var(--surface-2); }
-.map-pin:focus-visible .map-label { outline: 2px solid var(--text); outline-offset: 2px; }
-.map-label[data-place='below'] { transform: translate(-50%, 30%); }
-.map-label[data-place='right'] { transform: translate(8%, -50%); }
-.map-label[data-place='left'] { transform: translate(-108%, -50%); }
+.map-label:hover { background: var(--surface-2); }
+.map-label[aria-pressed='true'] { background: var(--ink); color: var(--on-ink); }
+@media (prefers-color-scheme: dark) { .map-label[aria-pressed='true'] { background: var(--text); color: var(--bg); } }
+.map-label:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }

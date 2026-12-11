@@ -1,4 +1,27 @@
 {
+  "../node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs": {
+    "file": "assets/maplibre-gl-worker-B9FtPRkf.mjs",
+    "src": "../node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs"
+  },
+  "../node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs?url": {
+    "file": "assets/maplibre-gl-worker-CvIbCErS.js",
+    "name": "maplibre-gl-worker",
+    "src": "../node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs?url",
+    "isDynamicEntry": true,
+    "assets": [
+      "assets/maplibre-gl-worker-B9FtPRkf.mjs"
+    ]
+  },
+  "../node_modules/maplibre-gl/dist/maplibre-gl.css": {
+    "file": "assets/maplibre-gl-qvkd0SPb.css",
+    "src": "../node_modules/maplibre-gl/dist/maplibre-gl.css"
+  },
+  "../node_modules/maplibre-gl/dist/maplibre-gl.mjs": {
+    "file": "assets/maplibre-gl-CqMPE3lg.js",
+    "name": "maplibre-gl",
+    "src": "../node_modules/maplibre-gl/dist/maplibre-gl.mjs",
+    "isDynamicEntry": true
+  },
   "src/fonts/overpass-latin-wght-normal.woff2": {
     "file": "assets/overpass-latin-wght-normal-qAR8M_co.woff2",
     "src": "src/fonts/overpass-latin-wght-normal.woff2"
@@ -12,12 +35,16 @@
     "src": "src/fonts/overpass-mono-latin-700-normal.woff2"
   },
   "src/main.js": {
-    "file": "assets/main-BP8QR5Ur.js",
+    "file": "assets/main-CP9uiFin.js",
     "name": "main",
     "src": "src/main.js",
     "isEntry": true,
+    "dynamicImports": [
+      "../node_modules/maplibre-gl/dist/maplibre-gl.mjs",
+      "../node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs?url"
+    ],
     "css": [
-      "assets/main-C6h88olq.css"
+      "assets/main-DBauZV0Z.css"
     ],
     "assets": [
       "assets/overpass-latin-wght-normal-qAR8M_co.woff2",

@@ -249,11 +249,12 @@ def test_exact_room_identity_does_not_change_legacy_first_dash_parsing():
 
 
 def test_all_shareable_view_values_are_still_handled():
-    """Shared links are an advertised feature; every view and the old alias must parse."""
+    """Shared links are an advertised feature; every view and the old aliases must parse.
+    Map and Buildings merged into the Campus tab ('dashboard'), so both open it."""
     result = run_node("""
         return ['dashboard', 'rooms', 'map', 'settings', 'buildings', 'nonsense'].map(view => urls.readURL(`?view=${view}`).view);
     """, {'urls': 'urlstate.js'})
-    assert result == ['dashboard', 'rooms', 'map', 'settings', 'dashboard', 'dashboard']
+    assert result == ['dashboard', 'rooms', 'dashboard', 'settings', 'dashboard', 'dashboard']
 
 
 def test_url_state_roundtrips_every_parameter():
