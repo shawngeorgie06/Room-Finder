@@ -27,6 +27,8 @@ class App {
   pins = $state.raw(readPins());
   room = $state.raw(initial.room);
   building = $state('');
+  /** The building picked on the map: its card shows, the panel does not open. */
+  mapBuilding = $state('');
   filtersOpen = $state(false);
   finderOpen = $state(false);
   searchOpen = $state(false);
@@ -66,7 +68,8 @@ export function contextParts(snapshot = app.shown, query = app.query) {
   const stale = snapshot && (snapshot.offline || !['success', 'empty', 'refreshing', 'loading'].includes(app.data.phase));
   const lead = preview ? 'Planning for' : stale ? 'Last known' : 'Now';
   const q = snapshot?.query || query;
-  const window = q.until ? `until ${clockFromHHMM(q.until)}` : q.for ? `for ${duration(q.for)} or more` : '';
+  const window = q.until === '23:59' ? 'for the rest of the day'
+    : q.until ? `until ${clockFromHHMM(q.until)}` : q.for ? `for ${duration(q.for)} or more` : '';
   return { lead, day, time: clockFromHHMM(at), window, preview, offline: !!stale };
 }
 
@@ -80,6 +83,7 @@ export const buildingName = code => app.names.get(code) || '';
 
 // ── Actions ──────────────────────────────────────────────────────────────
 export function setView(view) {
+  if (view !== 'map' && app.mapBuilding) clearMapBuilding();
   app.view = view;
   if (view === 'rooms' && app.searchOpen) app.searchOpen = false;
 }
@@ -114,7 +118,41 @@ export function openBuilding(code) {
 
 export function closeBuilding() {
   app.building = '';
-  store.setTarget({ building: '' });
+  // Back on the map, the card's building stays the target (its heatmap and counts).
+  store.setTarget({ building: app.view === 'map' ? app.mapBuilding : '' });
+}
+
+/** Pick a building on the map: the store targets it (heatmap included), no panel opens. */
+export function selectMapBuilding(code) {
+  app.mapBuilding = code;
+  store.setTarget({ building: code });
+}
+
+export function clearMapBuilding() {
+  app.mapBuilding = '';
+  if (!app.building) store.setTarget({ building: '' });
+}
+
+/** The map's quick filters: free now, for 30 or 60 minutes, or for the rest of the day. */
+export const SPANS = [
+  { id: 'now', label: 'Now' },
+  { id: '30', label: '30m+' },
+  { id: '60', label: '1h+' },
+  { id: 'day', label: 'All day' },
+];
+export function currentSpan(query = app.query) {
+  if (query.until === '23:59') return 'day';
+  if (query.until) return '';
+  if (query.for === 30) return '30';
+  if (query.for === 60) return '60';
+  return query.for ? '' : 'now';
+}
+export function setSpan(id) {
+  const base = { ...app.query, until: '', for: 0 };
+  if (id === '30') base.for = 30;
+  if (id === '60') base.for = 60;
+  if (id === 'day') base.until = '23:59';
+  return applyQuery(base);
 }
 
 export function isPinned(building, room) {

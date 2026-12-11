@@ -338,21 +338,49 @@ test('destroy detaches layers and callbacks even when the Leaflet map is then re
 
 // The app's own map view, built on the adapter above.
 test.describe('app map view', () => {
-  test('shows each building with its free count, credits OSM, and opens a building from a marker or the list', async ({ page, appURL, externalRequests }) => {
+  test('shows each building with its free count, credits OSM, and picks a building from a pill or the list', async ({ page, appURL, externalRequests }) => {
     await page.route('https://tile.openstreetmap.org/**', tiles);
     await page.goto(`${appURL}/?view=map`);
     const map = page.locator('.map-wrap');
-    await expect(map.locator('.map-label', { hasText: 'CKB · 2 free' })).toBeVisible();
-    await expect(map.locator('.map-label', { hasText: 'FMH · 0 free' })).toBeVisible();
+    await expect(map.locator('.map-label', { hasText: 'CKB · 2' })).toBeVisible();
+    await expect(map.locator('.map-label', { hasText: 'FMH · 0' })).toBeVisible();
     await expect(map.locator('.leaflet-control-attribution a[href="https://www.openstreetmap.org/copyright"]')).toBeVisible();
     await expect(page.locator('[data-map-state]')).toHaveCount(0);
-    await page.locator('path.leaflet-interactive').first().click({ force: true });
-    await expect(page.getByRole('dialog', { name: /^Building / })).toBeVisible();
+    // A pill picks the building: its card shows, with the selected pill marked.
+    await map.locator('.map-label', { hasText: 'CKB · 2' }).click();
+    const card = page.locator('section.building');
+    await expect(card).toContainText('2 open');
+    await expect(card.getByRole('button', { name: /^Room / }).first()).toBeVisible();
+    await expect(map.locator('.map-label.selected')).toHaveText('CKB · 2');
+    // The card's button opens the full building panel; Escape returns to the card.
+    await card.getByRole('button', { name: 'All 2 open rooms in CKB' }).click();
+    await expect(page.getByRole('dialog', { name: 'Building CKB' })).toBeVisible();
     await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog', { name: 'Building CKB' })).toBeHidden();
+    await expect(card).toContainText('2 open');
+    // The strip lists every building, so the map is never required.
     const list = page.getByRole('region', { name: 'Building list' });
-    await list.getByRole('button', { name: /FMH/ }).click();
+    await list.getByRole('button', { name: /^FMH/ }).click();
+    await expect(list.getByRole('button', { name: /^FMH/ })).toHaveAttribute('aria-pressed', 'true');
+    await card.getByRole('button', { name: 'All rooms in FMH' }).click();
     await expect(page.getByRole('dialog', { name: 'Building FMH' })).toBeVisible();
     expect(externalRequests).toEqual([]);
+  });
+
+  test('the quick filters set the window and the counts follow it', async ({ page, appURL }) => {
+    await page.route('https://tile.openstreetmap.org/**', tiles);
+    await page.goto(`${appURL}/?view=map`);
+    const spans = page.getByRole('group', { name: 'Free for' });
+    await expect(spans.getByRole('button', { name: 'Now' })).toHaveAttribute('aria-pressed', 'true');
+    await spans.getByRole('button', { name: '1h+' }).click();
+    await expect(page).toHaveURL(/for=60/);
+    await expect(spans.getByRole('button', { name: '1h+' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#data-status .moment')).toContainText('for 1 h or more');
+    await spans.getByRole('button', { name: 'All day' }).click();
+    await expect(page).toHaveURL(/until=23%3A59|until=23:59/);
+    await expect(page.locator('#data-status .moment')).toContainText('for the rest of the day');
+    await spans.getByRole('button', { name: 'Now' }).click();
+    await expect(page).not.toHaveURL(/for=|until=/);
   });
 
   test('failed tiles say so, offer Retry, and keep the building list usable', async ({ page, appURL }) => {

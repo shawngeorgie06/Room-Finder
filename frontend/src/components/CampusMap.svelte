@@ -1,13 +1,14 @@
 <script>
   // Leaflet through the shared adapter (static/map.js): OSM standard tiles,
-  // visible attribution, and honest status when tiles fail.
+  // softened in CSS to a quiet basemap, visible attribution, and honest status
+  // when tiles fail. Buildings are pills that carry their free count.
   import { onMount } from 'svelte';
   import { loadLeaflet } from '../lib/maps.js';
   import { buildingPoint } from '../lib/geo.js';
   import { buildingBand, freeCount } from '../lib/status.js';
   import { announce } from '../lib/announce.js';
 
-  let { buildings = [], interactive = true, attribution = null, onselect = () => {}, onstatus = () => {} } = $props();
+  let { buildings = [], interactive = true, attribution = null, selected = '', onselect = () => {}, onstatus = () => {} } = $props();
   let container;
   let map = null, L = null, adapter = null, layer = null;
   let failed = $state(false);
@@ -46,17 +47,26 @@
       const point = buildingPoint(b.building_metadata);
       if (!point) continue;
       const band = buildingBand(b);
-      const marker = L.circleMarker(point, {
-        radius: interactive ? 11 : 8, color: cssVar('--surface'), weight: 2, fillColor: cssVar(DOT[band.kind]), fillOpacity: 1, interactive,
-      }).addTo(layer);
-      if (!interactive) continue; // the preview shows dots only; labels collide at that size
+      if (!interactive) { // the preview shows dots only; pills collide at that size
+        L.circleMarker(point, { radius: 8, color: cssVar('--surface'), weight: 2, fillColor: cssVar(DOT[band.kind]), fillOpacity: 1, interactive: false }).addTo(layer);
+        continue;
+      }
+      // A pill per building, "CKB · 13": the count is the free rooms for the query on screen.
       const label = document.createElement('span');
       label.className = 'map-label';
-      label.textContent = `${b.building} · ${freeCount(b)} free`;
-      L.marker(point, { icon: L.divIcon({ html: label, className: '', iconSize: [0, 0] }), interactive: false, keyboard: false }).addTo(layer);
+      label.dataset.band = band.kind;
+      label.dataset.code = b.building;
+      label.textContent = `${b.building} · ${freeCount(b)}`;
+      const marker = L.marker(point, {
+        icon: L.divIcon({ html: label, className: 'map-pin', iconSize: [0, 0] }), keyboard: true, riseOnHover: true,
+        alt: `${b.building}, ${freeCount(b)} of ${b.total_rooms} rooms free`,
+      }).addTo(layer);
+      const el = marker.getElement();
+      if (el) { el.setAttribute('role', 'button'); el.setAttribute('aria-label', `${b.building}, ${freeCount(b)} of ${b.total_rooms} rooms free`); }
+      marker.on('click', () => onselect(b));
       labels.push({ el: label, free: freeCount(b), code: b.building });
-      if (interactive) marker.on('click', () => onselect(b));
     }
+    mark(selected);
     labels.sort((a, b) => b.free - a.free || a.code.localeCompare(b.code));
     declutter();
   }
@@ -66,7 +76,7 @@
     loadLeaflet().then(lib => {
       if (cancelled) return;
       L = lib.L;
-      map = L.map(container, interactive ? { zoomControl: true } : {
+      map = L.map(container, interactive ? { zoomControl: false } : {
         attributionControl: false, zoomControl: false, dragging: false, scrollWheelZoom: false,
         doubleClickZoom: false, boxZoom: false, keyboard: false, touchZoom: false,
       }).setView([40.7424, -74.1779], interactive ? 17 : 16);
@@ -83,6 +93,7 @@
           }
         },
       });
+      if (interactive) L.control.zoom({ position: 'bottomleft' }).addTo(map);
       draw(buildings);
       map.on('zoomend resize', declutter);
     }).catch(() => { failed = true; onstatus({ state: 'unavailable', message: 'Map unavailable. Use the building list to find rooms.', fallback: true }); });
@@ -90,6 +101,14 @@
   });
 
   $effect(() => { draw(buildings); });
+  /** Restyle the chosen pill without redrawing the layer. */
+  function mark(code) {
+    for (const { el } of labels) {
+      el.classList.toggle('selected', el.dataset.code === code);
+      el.closest('.map-pin')?.classList.toggle('on-top', el.dataset.code === code);
+    }
+  }
+  $effect(() => { mark(selected); });
   export function retry() { return adapter?.retry(); }
 </script>
 

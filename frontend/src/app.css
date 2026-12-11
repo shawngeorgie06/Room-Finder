@@ -3,6 +3,10 @@
 @font-face {
   font-family: "Overpass"; font-style: normal; font-display: swap; font-weight: 100 900;
   src: url("./fonts/overpass-latin-wght-normal.woff2") format("woff2");
+  /* Latin, minus U+00B7: Overpass gives the middle dot zero width, so "CKB · 9"
+     would print the dot on top of the next letter. The system font draws it. */
+  unicode-range: U+0000-00B6, U+00B8-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 @font-face {
   font-family: "Overpass Mono"; font-style: normal; font-display: swap; font-weight: 400;
@@ -207,21 +211,34 @@ button.row:active, a.row:active { background: var(--line); }
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
 
-/* Leaflet, themed lightly; tiles stay OSM standard. */
-/* Doubled class: leaflet.css loads later and would otherwise win. */
-.leaflet-container.leaflet-container { font: 13px var(--font); background: var(--surface-2); }
+/* Leaflet: OSM standard tiles, quietened into a neutral basemap so the
+   building pills carry the colour. Doubled class: leaflet.css loads later. */
+.leaflet-container.leaflet-container { font: 13px var(--font); background: #ecebe6; }
+.leaflet-tile-pane { filter: saturate(0.22) brightness(1.05) contrast(0.92); }
+.leaflet-control-attribution.leaflet-control-attribution { background: rgb(255 255 255 / 0.8); border-radius: 6px 0 0 0; font-size: 11px; }
+.leaflet-bar.leaflet-bar { border: 0; border-radius: 10px; overflow: hidden; box-shadow: var(--shadow); }
+.leaflet-bar.leaflet-bar a { width: 36px; height: 36px; line-height: 36px; background: var(--surface); color: var(--text); border-color: var(--line); font-weight: 400; }
+.leaflet-bar.leaflet-bar a:hover { background: var(--surface-2); }
 @media (prefers-color-scheme: dark) {
-  .leaflet-tile-pane { filter: brightness(0.72) contrast(1.15) saturate(0.6) invert(0.9) hue-rotate(180deg); }
-  .leaflet-control-attribution { background: rgb(28 28 27 / 0.85) !important; color: var(--text-2); }
+  .leaflet-container.leaflet-container { background: #1b1c1f; }
+  .leaflet-tile-pane { filter: brightness(0.7) contrast(1.1) saturate(0.15) invert(0.92) hue-rotate(180deg); }
+  .leaflet-control-attribution.leaflet-control-attribution { background: rgb(26 27 31 / 0.85); color: var(--text-2); }
   .leaflet-control-attribution a { color: var(--accent-text); }
-  .leaflet-bar a { background: var(--surface); color: var(--text); border-color: var(--line); }
 }
+/* Building pills. data-place is where declutter() put the pill relative to its point. */
+.map-pin { outline: none; }
+.map-pin.on-top { z-index: 1000 !important; }
 .map-label {
-  display: inline-block; transform: translate(-50%, -100%); margin-top: -12px; padding: 2px 6px; border-radius: 6px;
-  background: var(--surface); color: var(--text); font-size: 12px; font-weight: 600; white-space: nowrap;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25); pointer-events: none;
+  display: inline-block; transform: translate(-50%, -50%); padding: 5px 10px 4px; border-radius: 999px;
+  background: var(--surface); color: var(--text); font: 700 13px/1.2 var(--font); white-space: nowrap;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12), 0 4px 12px rgb(0 0 0 / 0.12); cursor: pointer;
+  transition: background-color 0.15s, color 0.15s, transform 0.15s;
 }
-/* Where CampusMap's declutter() put the label relative to its dot. */
-.map-label[data-place='below'] { transform: translate(-50%, 0); margin-top: 12px; }
-.map-label[data-place='right'] { transform: translate(0, -50%); margin-top: 0; margin-left: 14px; }
-.map-label[data-place='left'] { transform: translate(-100%, -50%); margin-top: 0; margin-left: -14px; }
+.map-label[data-band='busy'] { color: var(--text-2); }
+.map-label.selected { background: var(--ink); color: var(--on-ink); }
+@media (prefers-color-scheme: dark) { .map-label.selected { background: var(--text); color: var(--bg); } }
+.map-pin:hover .map-label:not(.selected) { background: var(--surface-2); }
+.map-pin:focus-visible .map-label { outline: 2px solid var(--text); outline-offset: 2px; }
+.map-label[data-place='below'] { transform: translate(-50%, 30%); }
+.map-label[data-place='right'] { transform: translate(8%, -50%); }
+.map-label[data-place='left'] { transform: translate(-108%, -50%); }

@@ -69,7 +69,7 @@
   </div>
 </aside>
 
-<main id="content" tabindex="-1">
+<main id="content" tabindex="-1" class:full={app.view === 'map'}>
   {#if app.view === 'rooms'}<RoomsView />
   {:else if app.view === 'map'}<MapView />
   {:else if app.view === 'settings'}<SettingsView />
@@ -126,6 +126,7 @@
   .tab-icon { display: grid; place-items: center; width: 52px; height: 30px; border-radius: 999px; transition: background-color 0.2s; }
   .tabbar button[aria-current='page'] { color: var(--text); }
   .tabbar button[aria-current='page'] .tab-icon { background: var(--surface-2); color: var(--brand); }
+  main.full { padding: 0 0 calc(var(--tabbar-h) + env(safe-area-inset-bottom)); }
   .sidebar { display: none; }
   @media (min-width: 900px) {
     .topbar, .tabbar { display: none; }
@@ -134,6 +135,7 @@
       padding: 20px 14px; border-right: 1px solid var(--line); background: var(--surface);
     }
     main { margin-left: var(--sidebar-w); padding: 28px 40px 48px; max-width: calc(var(--sidebar-w) + 880px); }
+    main.full { padding: 0; max-width: none; }
   }
   .brand { display: flex; align-items: center; gap: 12px; padding: 4px 6px 6px; }
   .brand-text { display: grid; }

@@ -12,12 +12,12 @@
     "src": "src/fonts/overpass-mono-latin-700-normal.woff2"
   },
   "src/main.js": {
-    "file": "assets/main-Bb50papA.js",
+    "file": "assets/main-BP8QR5Ur.js",
     "name": "main",
     "src": "src/main.js",
     "isEntry": true,
     "css": [
-      "assets/main-jrE0GLFn.css"
+      "assets/main-C6h88olq.css"
     ],
     "assets": [
       "assets/overpass-latin-wght-normal-qAR8M_co.woff2",

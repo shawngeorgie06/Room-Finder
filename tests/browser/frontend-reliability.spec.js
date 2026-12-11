@@ -780,15 +780,16 @@ test.describe('building counts follow the selected window', () => {
     await page.goto(appURL + '?view=map&day=Monday&at=11:00&until=16:00');
     await expect(status(page)).toHaveAttribute('data-state', 'success');
     await expect(whenBar(page)).toContainText('until 4:00 PM');
-    const row = page.locator('.side .row', { hasText: 'CKB' });
-    await expect(row).toContainText('0 of 1 free');
+    const pill = page.getByRole('region', { name: 'Building list' }).getByRole('button', { name: /^CKB/ });
+    await expect(pill).toHaveAccessibleName(/0 of 1 free/);
+    await expect(pill).toHaveText('CKB · 0');
     await page.goto(appURL + '?day=Monday&at=11:00&until=16:00');
     await expect(status(page)).toHaveAttribute('data-state', 'success');
     await expect(page.locator('#buildings-list')).toContainText('No building has a free room');
     // Without a window, the moment's count is unchanged.
     await page.goto(appURL + '?view=map&day=Monday&at=11:00');
     await expect(status(page)).toHaveAttribute('data-state', 'success');
-    await expect(page.locator('.side .row', { hasText: 'CKB' })).toContainText('1 of 1 free');
+    await expect(page.getByRole('region', { name: 'Building list' }).getByRole('button', { name: /^CKB/ })).toHaveAccessibleName(/1 of 1 free/);
   });
 });
 
