@@ -14,7 +14,16 @@
   // obstacles(): screen rects of the floating UI over the map (bar, panel), where a pill cannot be tapped.
   let { buildings = [], selected = '', mode = 'map', fit = () => ({}), obstacles = () => [], onselect = () => {}, onstatus = () => {} } = $props();
   let container;
-  let maplibre = null, map = null, markers = [], credits = null;
+  let maplibre = null, map = null, markers = [], credits = null, creditsKind = '';
+  /** Credits for what is drawn now: the vector map, the photos, or the plain ground. */
+  function setCredits(kind) {
+    if (!map || !maplibre || kind === creditsKind) return;
+    if (credits) map.removeControl(credits);
+    credits = new maplibre.AttributionControl({ compact: false, customAttribution: ATTRIBUTION[kind] });
+    map.addControl(credits, 'bottom-right');
+    creditsKind = kind;
+    requestAnimationFrame(() => declutter()); // the credits' new size moves what pills must avoid
+  }
   let current = null, lastState = '', fitted = false;
   let failed = $state(false);
   // Tests may shorten the watchdog (window.__rfMapTimeoutMs); people get 12 s.
@@ -103,7 +112,9 @@
     if (!map) return;
     const order = [...markers].sort((a, b) => (b.code === selected) - (a.code === selected) || b.free - a.free || a.code.localeCompare(b.code));
     const placed = blockers();
-    const hits = r => placed.some(p => r.left < p.right && p.left < r.right && r.top < p.bottom && p.top < r.bottom);
+    const W = container?.clientWidth || 0, H = container?.clientHeight || 0;
+    const hits = r => r.left < 0 || r.top < 0 || r.right > W || r.bottom > H // off the map counts as covered
+      || placed.some(p => r.left < p.right && p.left < r.right && r.top < p.bottom && p.top < r.bottom);
     for (const m of order) {
       const w = m.button.offsetWidth, h = m.button.offsetHeight;
       const c = map.project(m.at);
@@ -113,7 +124,9 @@
         const r = { left: c.x + dx - w / 2 - 2, right: c.x + dx + w / 2 + 2, top: c.y + dy - h / 2 - 2, bottom: c.y + dy + h / 2 + 2 };
         if (!hits(r)) { spot = [dx, dy]; placed.push(r); break; }
       }
-      const shown = !!spot || m.code === selected;
+      // Every pill, the chosen one too, needs a clear spot on the map to be
+      // shown or focusable; the card and the list still name a hidden one.
+      const shown = !!spot;
       m.marker.setOffset(spot || [0, 0]);
       m.button.style.visibility = shown ? '' : 'hidden';
       m.button.tabIndex = shown ? 0 : -1;
@@ -132,6 +145,8 @@
   /** Padding that always leaves a usable window, however small the screen. */
   function padding() {
     const p = { top: 24, right: 24, bottom: 24, left: 24, ...fit() };
+    // Room for the credits, which wrap onto two or three lines on a phone.
+    p.bottom += container?.querySelector('.maplibregl-ctrl-bottom-right')?.offsetHeight || 0;
     const w = container?.clientWidth || 0, h = container?.clientHeight || 0;
     const squeeze = (a, b, room) => { const over = a + b - room; return over > 0 ? [a - over * a / (a + b), b - over * b / (a + b)] : [a, b]; };
     [p.top, p.bottom] = squeeze(p.top, p.bottom, Math.max(0, h - 60));
@@ -164,7 +179,7 @@
     if (globalThis.navigator?.onLine === false) { report('offline'); return; }
     report('loading');
     const settle = state => {
-      if (!live() || attempt.settled) return;
+      if (!live() || (attempt.settled && !(attempt.partial && state === 'ready'))) return;
       attempt.settled = true;
       clearTimeout(attempt.timer);
       report(state);
@@ -172,10 +187,16 @@
     // The watchdog: with nothing drawn, a timeout (and back to the plain ground);
     // with some imagery drawn (one provider answered), keep it and say it is partial.
     attempt.tiles = 0;
+    attempt.theme = dark() ? 'dark' : 'light';
     attempt.timer = setTimeout(() => {
-      if (attempt.tiles > 0) { settle('partial'); attempt.cleanup?.(); return; }
+      // Some imagery drawn: keep it, say it is partial, and keep listening so a
+      // slow provider that catches up still brings the map to ready.
+      if (attempt.tiles > 0) { settle('partial'); attempt.partial = true; return; }
       settle('timeout');
       attempt.controller.abort();
+      // Nothing drawn: whatever was showing (even the previous view's imagery)
+      // gives way to the plain ground and its credits, pills in place.
+      if (live() && map) { attempt.cleanup?.(); map.setStyle(blankStyle(attempt.theme)); setCredits('blank'); }
     }, timeoutMs());
 
     let lib;
@@ -183,7 +204,7 @@
     catch { if (live()) { clearTimeout(attempt.timer); report('unavailable'); } return; }
     if (!live()) return;
     maplibre = lib;
-    const theme = dark() ? 'dark' : 'light';
+    const theme = attempt.theme;
     // A library that arrives after the watchdog still gets the plain map and
     // the pills, but no provider request: that attempt is over.
     if (!map && !create(lib, theme)) return;
@@ -197,11 +218,9 @@
       catch { /* a failed or timed-out style: the plain ground stays, the pills with it */ }
     }
     if (!live() || attempt.controller.signal.aborted) return;
+    if (!style) { map.setStyle(blankStyle(theme)); setCredits('blank'); attempt.cleanup?.(); settle(attempt.settled ? lastState : 'base-error'); return; }
     // Credits follow the view: the vector map's providers, or the imagery's own line.
-    if (credits) map.removeControl(credits);
-    credits = new lib.AttributionControl({ compact: false, customAttribution: ATTRIBUTION[mode === 'satellite' ? 'satellite' : 'map'] });
-    map.addControl(credits, 'bottom-right');
-    if (!style) { map.setStyle(blankStyle(theme)); attempt.cleanup?.(); settle(attempt.settled ? lastState : 'base-error'); return; }
+    setCredits(mode === 'satellite' ? 'satellite' : 'map');
 
     // Ready only once this style's tiles have all loaded, with no error on the
     // way, and at least one of them with something to draw: MapLibre counts a
@@ -215,7 +234,7 @@
     const onData = e => { if (live() && e.tile && e.tile.state === 'loaded' && drawable(e)) attempt.tiles++; };
     const onError = () => { if (live()) { attempt.errored = true; settle('base-error'); } };
     const onIdle = () => {
-      if (!live() || attempt.settled || !attempt.styled) return;
+      if (!live() || (attempt.settled && !attempt.partial) || !attempt.styled) return;
       if (attempt.errored || !map.isStyleLoaded() || !map.areTilesLoaded()) return;
       settle(!tiled || attempt.tiles > 0 ? 'ready' : 'base-error');
     };
@@ -223,10 +242,6 @@
     map.on('error', onError);
     map.on('idle', onIdle);
     attempt.cleanup = () => { map?.off('sourcedata', onData); map?.off('error', onError); map?.off('idle', onIdle); };
-    // A timed-out style is undone: back to the plain ground, pills in place.
-    attempt.controller.signal.addEventListener('abort', () => {
-      if (live() && lastState === 'timeout') { attempt.cleanup?.(); map?.setStyle(blankStyle(theme)); }
-    }, { once: true });
     map.setStyle(style, { diff: false });
     attempt.styled = true;
     map.once('styledata', () => map?.triggerRepaint()); // an idle event follows the new style's first frame
@@ -243,6 +258,10 @@
     } catch { map = null; report('unavailable'); return false; }
     map.touchZoomRotate.disableRotation();
     map.addControl(new lib.NavigationControl({ showCompass: false }), 'bottom-left');
+    setCredits('blank');
+    // Credits wrap and change size (a new view, a resize): pills re-place around them.
+    const corner = container.querySelector('.maplibregl-ctrl-bottom-right');
+    if (corner) { const ro = new ResizeObserver(() => declutter()); ro.observe(corner); map.once('remove', () => ro.disconnect()); }
 
     map.on('moveend', declutter);
     map.on('resize', declutter);
@@ -268,7 +287,7 @@
       current = null;
       removeEventListener('online', online); removeEventListener('offline', offline);
       scheme?.removeEventListener?.('change', restyle);
-      map?.remove(); map = null; markers = []; credits = null;
+      map?.remove(); map = null; markers = []; credits = null; creditsKind = '';
     };
   });
 

@@ -21,6 +21,7 @@ export const ATTRIBUTION = {
     '<a href="/credits">Credits</a>',
   ],
   satellite: ['<a href="/credits">Credits</a>'],
+  blank: ['<a href="/credits">Credits</a>'],
 };
 
 const TINTS = {

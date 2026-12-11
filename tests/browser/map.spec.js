@@ -372,13 +372,14 @@ test.describe('campus map loading', () => {
     await page.locator('.maplibregl-ctrl-zoom-in').click(); // new tiles, held
     await expect.poll(() => heldRequests).toBeGreaterThan(0);
     await page.getByRole('group', { name: 'Free for' }).getByRole('button', { name: 'All day' }).click();
-    await expect(pill(page, 'CKB · 0')).toBeVisible();
+    // After zooming in CKB may sit off-screen (hidden); its count still follows.
+    await expect(page.locator('.map-label[data-code="CKB"]')).toHaveText('CKB · 0');
     // A theme change with tiles still held restyles the same map element.
     const element = await page.locator('.maplibregl-map').elementHandle();
     const darkStyle = page.waitForRequest(r => r.url().endsWith('/styles/dark'));
     await page.emulateMedia({ colorScheme: 'dark' });
     await darkStyle;
-    await expect(pill(page, 'CKB · 0')).toBeVisible();
+    await expect(page.locator('.map-label[data-code="CKB"]')).toHaveText('CKB · 0');
     release();
     await ready(page);
     expect(await element.evaluate(el => el.isConnected)).toBe(true);
@@ -392,7 +393,7 @@ test.describe('campus map loading', () => {
     await page.locator('.maplibregl-ctrl-zoom-in').click(); // a repaint must not turn it ready
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 800)));
     await expect(page.locator('.map-wrap')).toHaveAttribute('data-map-status', 'base-error');
-    await expect(pill(page, 'CKB · 2')).toBeVisible();
+    await expect(page.locator('.map-label[data-code="CKB"]')).toHaveText('CKB · 2');
   });
 
   test('a stalled first satellite load keeps every pill, times out, and Retry recovers', async ({ page, appURL }) => {
@@ -414,7 +415,7 @@ test.describe('campus map loading', () => {
 
   for (const stalled of ['https://maps.nj.gov/**', 'https://basemap.nationalmap.gov/**']) {
     test(`satellite with one provider stalled (${new URL(stalled.replace('/**', '/')).host}) keeps the imagery that did load and says it is partial`, async ({ page, appURL }) => {
-      await page.addInitScript(() => { window.__rfMapTimeoutMs = 2500; try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
+      await page.addInitScript(() => { window.__rfMapTimeoutMs = 4000; try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
       const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
       let served = 0;
       for (const host of ['https://maps.nj.gov/**', 'https://basemap.nationalmap.gov/**']) {
@@ -433,6 +434,34 @@ test.describe('campus map loading', () => {
       await expect(state(page).getByRole('button', { name: 'Retry map' })).toBeVisible();
     });
   }
+
+  test('a partial satellite load becomes ready once the slow provider catches up', async ({ page, appURL }) => {
+    await page.addInitScript(() => { window.__rfMapTimeoutMs = 2000; try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
+    const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route('https://maps.nj.gov/**', async route => { await held; try { await route.fulfill({ contentType: 'image/png', body: PIXEL }); } catch { /* abandoned */ } });
+    await page.route('https://basemap.nationalmap.gov/**', route => route.fulfill({ contentType: 'image/png', body: PIXEL }));
+    await page.goto(appURL);
+    await expect(state(page)).toHaveAttribute('data-map-state', 'partial');
+    release();
+    await ready(page);
+    await expect(state(page)).toHaveCount(0);
+  });
+
+  test('a switch to Map that times out drops the satellite imagery and its credits', async ({ page, appURL }) => {
+    await page.addInitScript(() => { window.__rfMapTimeoutMs = 4000; try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
+    await satelliteRoutes(page);
+    await page.route(STYLES, () => {}); // the vector style never answers
+    await page.goto(appURL);
+    await ready(page);
+    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('NJ Office of GIS');
+    await page.getByRole('group', { name: 'Map style' }).getByRole('button', { name: 'Map', exact: true }).click();
+    await expect(state(page)).toHaveAttribute('data-map-state', 'timeout');
+    await expect(page.locator('.maplibregl-ctrl-attrib')).not.toContainText('NJ Office of GIS');
+    await expect(page.locator('.maplibregl-ctrl-attrib')).not.toContainText('USGS');
+    await expect(pill(page, 'CKB · 2')).toBeVisible();
+  });
 
   test('a map library that arrives after the watchdog builds the plain map but asks no provider', async ({ page, appURL }) => {
     await page.addInitScript(() => { window.__rfMapTimeoutMs = 1200; try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
@@ -464,30 +493,66 @@ test.describe('campus map loading', () => {
 });
 
 const shownPills = page => page.locator('.map-label').evaluateAll(els => els.filter(el => getComputedStyle(el).visibility !== 'hidden').map(el => el.dataset.code).sort());
+// A shown pill must be tappable over its whole face: centre and all four corners.
 const reachable = page => page.locator('.map-label').evaluateAll(els => els.filter(el => getComputedStyle(el).visibility !== 'hidden').map(el => {
-  const r = el.getBoundingClientRect();
-  const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-  return [el.dataset.code, !!top && el.contains(top)];
+  const r = el.querySelector('.face').getBoundingClientRect();
+  const points = [[0.5, 0.5], [0.08, 0.2], [0.92, 0.2], [0.08, 0.8], [0.92, 0.8]];
+  const ok = points.every(([fx, fy]) => { const top = document.elementFromPoint(r.left + r.width * fx, r.top + r.height * fy); return !!top && el.contains(top); });
+  return [el.dataset.code, ok];
 }).filter(([, ok]) => !ok).map(([code]) => code));
+// Every focusable pill is shown; nothing hidden, covered or off the map takes a Tab stop.
+const strayStops = page => page.locator('.map-label').evaluateAll(els => els.filter(el => el.tabIndex >= 0 && getComputedStyle(el).visibility === 'hidden').map(el => el.dataset.code));
+const satelliteRoutes = async page => {
+  const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
+  for (const host of ['https://maps.nj.gov/**', 'https://basemap.nationalmap.gov/**']) await page.route(host, route => route.fulfill({ contentType: 'image/png', body: PIXEL }));
+};
 
 test.describe('campus map return trip', () => {
-  test('back from a building card shows the same pills as before, all on screen', async ({ page, appURL }) => {
+  for (const [width, height] of [[320, 568], [390, 844]]) for (const mode of ['map', 'satellite']) for (const colorScheme of ['light', 'dark']) {
+    test(`back from a building card at ${width}px (${mode}, ${colorScheme}) shows the same pills, all tappable`, async ({ page, appURL }) => {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme });
+      await page.addInitScript(m => { try { localStorage.setItem('rf_map_mode', m); } catch {} }, mode);
+      await page.route(STYLES, style);
+      await satelliteRoutes(page);
+      await page.goto(appURL);
+      await ready(page);
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 900)));
+      const before = await shownPills(page);
+      expect(before.length).toBeGreaterThan(0);
+      expect(await reachable(page)).toEqual([]);
+      await pill(page, 'CKB · 2').focus();
+      await page.keyboard.press('Enter');
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 900)));
+      expect(await strayStops(page)).toEqual([]); // nothing off-screen or covered stays tabbable with the card open
+      await page.getByRole('button', { name: 'Back to all buildings' }).click();
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1100)));
+      expect(await shownPills(page)).toEqual(before);
+      expect(await reachable(page)).toEqual([]);
+      expect(await strayStops(page)).toEqual([]);
+    });
+  }
+
+  test('the chosen pill panned under the sheet is hidden and leaves the tab order', async ({ page, appURL }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.route(STYLES, style);
     await page.goto(appURL);
     await ready(page);
+    await pill(page, 'CKB · 2').focus();
+    await page.keyboard.press('Enter');
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 900)));
-    const before = await shownPills(page);
-    await pill(page, 'CKB · 2').click();
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 900)));
-    await page.getByRole('button', { name: 'Back to all buildings' }).click();
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1100)));
-    expect(await shownPills(page)).toEqual(before);
-    const wrap = await page.locator('.map-wrap').boundingBox();
-    for (const box of await page.locator('.map-label').evaluateAll(els => els.filter(el => getComputedStyle(el).visibility !== 'hidden').map(el => el.getBoundingClientRect().toJSON()))) {
-      expect(box.top).toBeGreaterThanOrEqual(wrap.y);
-      expect(box.bottom).toBeLessThanOrEqual(wrap.y + wrap.height);
-    }
+    // Pan the map with the keyboard until CKB passes under the sheet. (A pointer
+    // drag never ends under the fixtures' frozen clock; arrows pan the same camera.)
+    await page.locator('.maplibregl-canvas').focus();
+    for (let i = 0; i < 4; i++) { await page.keyboard.press('ArrowUp'); await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 400))); }
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 600)));
+    const ckb = page.locator('.map-label[data-code="CKB"]');
+    const box = await ckb.locator('.face').boundingBox();
+    const sheet = await page.locator('.panel').boundingBox();
+    expect(box.y + box.height).toBeGreaterThan(sheet.y); // the drag did put it under the sheet
+    await expect(ckb).toHaveAttribute('tabindex', '-1');
+    await expect(ckb).toHaveAttribute('aria-hidden', 'true');
+    expect(await strayStops(page)).toEqual([]);
     expect(await reachable(page)).toEqual([]);
   });
 });
