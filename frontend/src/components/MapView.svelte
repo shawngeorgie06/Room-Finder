@@ -27,6 +27,7 @@
   let wrap = $state(), topFloat = $state();
   let sheetH = $state(0); // phones: the sheet's height, bounded so the map keeps room for its controls
   let stacked = $state(false), stackTop = $state(0); // narrow desktop: the bar spans the map, the panel sits below
+  let cramped = $state(false); // phones on their side: the open sheet leaves no map to speak of
   let tight = $state(false); // phones: too little sheet for a fixed header, so the whole sheet scrolls as one
   const problem = $derived(!['ready', 'loading'].includes(status.state));
   const span = $derived(currentSpan());
@@ -73,10 +74,15 @@
     stacked = !!wrap && wide() && wrap.clientWidth < 1000;
     stackTop = stacked && topFloat ? topFloat.offsetHeight + 28 : 0;
     queueMicrotask(() => map?.declutter?.()); // the floating UI moved: re-place the pills around it
-    if (!wrap || wide()) { sheetH = 0; tight = false; return; }
+    if (!wrap || wide()) { sheetH = 0; tight = false; cramped = false; return; }
     const H = wrap.clientHeight;
     const used = topFloat ? topFloat.getBoundingClientRect().bottom - wrap.getBoundingClientRect().top : 80;
-    sheetH = Math.round(Math.max(140, Math.min(H * 0.52, H - used - 96))); // 96: the zoom buttons and a margin
+    // 96: the zoom buttons and a margin. At least 140, unless the screen is so short
+    // (a phone on its side) that 140 would reach up under the bar.
+    sheetH = Math.round(Math.max(Math.min(140, H - used - 8), Math.min(H * 0.52, H - used - 96)));
+    // Too little map left for the zoom buttons: they (and the credits) wait for the
+    // sheet to fold, rather than sit under the bar.
+    cramped = H - used - sheetH < 80; // normally 96 are kept clear
     // What stays put above and below the list or card's scroll region (handle, warning,
     // header, footer). On a short phone with a warning and a long notice above, that can
     // leave the list no room at all; then the sheet scrolls as one instead.
@@ -215,7 +221,7 @@
 {/snippet}
 
 <h1 class="sr-only">Campus</h1>
-<div class="map-wrap" class:collapsed class:stacked class:tight class:satellite={mode === 'satellite'} data-map-status={status.state} bind:this={wrap}
+<div class="map-wrap" class:collapsed class:stacked class:tight class:cramped class:satellite={mode === 'satellite'} data-map-status={status.state} bind:this={wrap}
   style="{sheetH ? `--sheet-h:${sheetH}px;` : ''}{stackTop ? `--stack-top:${stackTop}px;` : ''}">
   <CampusMap bind:this={map} buildings={app.buildings} selected={code} {mode} {fit} {obstacles} onselect={(b, button) => choose(b, button)} onstatus={s => (status = s)} />
 
@@ -350,6 +356,9 @@
     height: calc(100dvh - var(--topbar-h) - var(--tabbar-h) - env(safe-area-inset-top) - env(safe-area-inset-bottom));
     min-height: 460px;
   }
+  /* A phone on its side: the view must fit between the top bar and the tabs, or the
+     sheet would start behind the tabs (the map takes the swipes that would scroll). */
+  @media (orientation: landscape) and (max-height: 520px) { .map-wrap { min-height: 0; } }
   .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); }
   /* Above Leaflet's controls (z-index 1000). */
   .float { position: absolute; z-index: 1001; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; pointer-events: none; }
@@ -395,6 +404,7 @@
   /* Credits wrap rather than run under the zoom buttons on narrow screens. */
   .map-wrap :global(.maplibregl-ctrl-bottom-right .maplibregl-ctrl-attrib) { max-width: calc(100vw - 64px); }
   .collapsed :global(.maplibregl-ctrl-bottom-left), .collapsed :global(.maplibregl-ctrl-bottom-right) { bottom: 44px; }
+  .cramped:not(.collapsed) :global(.maplibregl-ctrl-bottom-left), .cramped:not(.collapsed) :global(.maplibregl-ctrl-bottom-right) { visibility: hidden; }
   /* Handle in the middle column, the style switch in the right one: separate hit areas. */
   .sheet-top { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; flex: none; min-height: 30px; padding: 4px 10px 0; }
   .handle { grid-column: 2; display: grid; place-items: center; width: 52px; height: 28px; border: 0; background: transparent; padding: 0; }

@@ -26,6 +26,8 @@
   }
   let current = null, lastState = '', fitted = false;
   let touched = false; // the person has panned or zoomed since the last campus fit
+  let missed = false; // a tile failed after the map was ready (panning offline, say)
+  let camera = null; // kept across a fresh map (Retry), so the view does not jump
   let failed = $state(false);
   // Tests may shorten the watchdog (window.__rfMapTimeoutMs); people get 12 s.
   const timeoutMs = () => (Number.isFinite(globalThis.__rfMapTimeoutMs) ? globalThis.__rfMapTimeoutMs : 12000);
@@ -34,6 +36,7 @@
   const reduced = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
   function report(state) {
+    if (state === 'ready' || state === 'loading') missed = false;
     failed = state === 'unavailable' || state === 'lib-error'; // no map at all: a plain panel colour
     onstatus(status(state));
     if (state !== lastState && state !== 'loading' && state !== 'ready') announce(status(state).message);
@@ -269,12 +272,14 @@
       });
     } catch { map = null; report('unavailable'); return false; }
     map.touchZoomRotate.disableRotation();
+    if (globalThis.__rfMapTestHooks) globalThis.__rfMap = map;
     map.addControl(new lib.NavigationControl({ showCompass: false }), 'bottom-left');
     setCredits('blank');
     // Credits wrap and change size (a new view, a resize): pills re-place around them.
     const corner = container.querySelector('.maplibregl-ctrl-bottom-right');
     if (corner) { const ro = new ResizeObserver(() => declutter()); ro.observe(corner); map.once('remove', () => ro.disconnect()); }
 
+    map.on('error', () => { if (lastState === 'ready' || lastState === 'partial') missed = true; });
     map.on('moveend', declutter);
     map.on('resize', declutter);
     // A move the person made (not a fit or glide of ours) leaves the camera theirs.
@@ -288,14 +293,24 @@
     // Pills and camera do not wait for any provider: they are there from the
     // first frame, whatever the basemap does (stalls, fails, switches).
     draw();
-    if (!fitted && buildings.length) refit(false);
+    if (camera) { map.jumpTo(camera); camera = null; }
+    else if (!fitted && buildings.length) refit(false);
     return true;
+  }
+
+  /** The map and its pills gone, ready for a new one (leaving the tab, or a fresh Retry). */
+  function teardown() {
+    if (current) { current.controller.abort(); clearTimeout(current.timer); }
+    current = null;
+    map?.remove(); map = null; markers = []; credits = null; creditsKind = '';
   }
 
   onMount(() => {
     if (!supportsWebGL()) { report('unavailable'); return; }
     load();
-    const online = () => { if (['offline', 'base-error', 'timeout'].includes(lastState)) load(); };
+    // Back online: retry what failed, including tiles that failed while the
+    // person panned offline (MapLibre does not ask for a failed tile again).
+    const online = () => { if (['offline', 'base-error', 'timeout'].includes(lastState) || missed) load(); };
     const offline = () => { if (lastState !== 'ready') report('offline'); };
     const scheme = globalThis.matchMedia?.('(prefers-color-scheme: dark)');
     const restyle = () => load(); // the latest theme, on the same map
@@ -303,11 +318,9 @@
     addEventListener('offline', offline);
     scheme?.addEventListener?.('change', restyle);
     return () => {
-      if (current) { current.controller.abort(); clearTimeout(current.timer); }
-      current = null;
+      teardown();
       removeEventListener('online', online); removeEventListener('offline', offline);
       scheme?.removeEventListener?.('change', restyle);
-      map?.remove(); map = null; markers = []; credits = null; creditsKind = '';
     };
   });
 
@@ -315,7 +328,17 @@
   $effect(() => { mark(selected); });
   let shownMode = null; // the style on screen; set on first run, a later change restyles
   $effect(() => { const next = mode; if (shownMode !== null && next !== shownMode && map) load(); shownMode = next; });
-  export function retry() { load(); return true; }
+  export function retry() {
+    // Nothing drawn at all: the map itself may be stuck (a tile worker that never
+    // started stays dead for as long as its map lives), so start a new one where
+    // this one was looking. With some imagery drawn, the same map tries again.
+    if (map && !(current?.tiles > 0)) {
+      camera = { center: map.getCenter(), zoom: map.getZoom() };
+      teardown();
+    }
+    load();
+    return true;
+  }
 </script>
 
 <div class="map" bind:this={container} class:failed></div>

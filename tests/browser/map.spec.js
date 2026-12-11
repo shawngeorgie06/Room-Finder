@@ -291,6 +291,47 @@ test.describe('campus map loading', () => {
     await expect(pill(page, 'CKB · 2')).toBeVisible();
   });
 
+  test('a tile worker that failed to start is replaced by Retry', async ({ page, appURL }) => {
+    await page.addInitScript(() => { window.__rfMapTimeoutMs = 2500; });
+    let block = true, workerRequests = 0;
+    await page.route(/maplibre-gl-worker-[\w-]{8}\.mjs$/, route => { workerRequests++; return block ? route.abort() : route.fallback(); });
+    await page.route(STYLES, vectorStyle(emptyTile));
+    await page.goto(appURL);
+    await expect(state(page)).toHaveAttribute('data-map-state', /timeout|base-error/);
+    block = false;
+    await state(page).getByRole('button', { name: 'Retry map' }).click();
+    await ready(page);
+    expect(workerRequests).toBeGreaterThanOrEqual(2);
+    await expect(pill(page, 'CKB · 2')).toBeVisible();
+  });
+
+  test('tiles that failed while panning offline load once the connection is back', async ({ page, appURL }) => {
+    await page.addInitScript(() => { window.__rfMapTestHooks = true; });
+    let down = false, failed = 0, after = 0;
+    await page.route(STYLES, vectorStyle(route => {
+      if (down) { failed++; return route.abort('internetdisconnected'); }
+      after++;
+      return emptyTile(route);
+    }));
+    await page.goto(appURL);
+    await ready(page);
+    down = true;
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+    // Far enough east that every tile on screen is new.
+    await page.evaluate(() => window.__rfMap.jumpTo({ center: [-74.05, 40.7424], zoom: 13 }));
+    await expect.poll(() => failed).toBeGreaterThan(0);
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 600)));
+    down = false;
+    after = 0;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect.poll(() => after).toBeGreaterThan(0);
+    await ready(page);
+    // Every tile on screen drawn, none left failed.
+    const tilesIn = state => page.evaluate(s => Object.values(window.__rfMap.style.tileManagers).flatMap(m => m._inViewTiles.getAllTiles()).filter(t => t.state === s).length, state);
+    await expect.poll(() => tilesIn('errored')).toBe(0);
+    expect(await tilesIn('loaded')).toBeGreaterThan(0);
+  });
+
   test('starting offline requests nothing and says so; reconnecting makes one attempt', async ({ page, appURL }) => {
     let styleRequests = 0;
     await page.route(STYLES, route => { styleRequests++; return style(route); });
@@ -919,6 +960,25 @@ test.describe('campus map, cramped', () => {
         return el === top || el.contains(top);
       }), selector).toBe(true);
     }
+  });
+
+  test('a phone on its side keeps the sheet above the tabs, and folding it shows the map with its zoom', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 568, height: 320 });
+    await page.route(STYLES, style);
+    await page.goto(appURL);
+    await ready(page);
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 600)));
+    const tappable = locator => locator.evaluate(el => { const r = el.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return el === top || el.contains(top); });
+    expect(await tappable(page.locator('.handle'))).toBe(true);
+    const row = page.locator('.b-row').last();
+    await row.scrollIntoViewIfNeeded();
+    expect(await tappable(row)).toBe(true);
+    expect(await page.evaluate(() => scrollY)).toBe(0); // reached inside the sheet, not by scrolling the page
+    await page.locator('.handle').click();
+    await expect.poll(() => page.locator('.panel').evaluate(el => Math.round(el.getBoundingClientRect().height))).toBe(44);
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 400)));
+    for (const selector of ['.maplibregl-ctrl-zoom-in', '.maplibregl-ctrl-zoom-out', '.maplibregl-ctrl-attrib a[href="/credits"]']) expect(await tappable(page.locator(selector)), selector).toBe(true);
+    expect(await reachable(page)).toEqual([]);
   });
 
   test('a sheet folded on a phone opens as the full panel when the window widens to desktop', async ({ page, appURL }) => {
