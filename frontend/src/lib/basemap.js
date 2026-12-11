@@ -89,7 +89,8 @@ export function quietStyle(style, palette = 'light') {
 
 export const ESRI_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
 export const USGS_TILES = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}';
-const ESRI_CREDIT = '<a href="https://www.esri.com/" target="_blank" rel="noopener">Powered by Esri</a> | Esri, Maxar, Earthstar Geographics';
+// Esri's own wording (the service's copyrightText), with "Powered by Esri" as it requires.
+const ESRI_CREDIT = '<a href="https://www.esri.com/" target="_blank" rel="noopener">Powered by Esri</a> | Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community';
 const USGS_CREDIT = '<a href="https://www.usgs.gov/programs/national-geospatial-program/national-map" target="_blank" rel="noopener">USDA, USGS The National Map</a>';
 /** Aerial photography under the pills, exactly as photographed, in both themes. */
 export const satelliteStyle = theme => ({
@@ -114,11 +115,16 @@ export const blankStyle = palette => ({ version: 8, sources: {}, layers: [{ id: 
 /** The tint set for a theme: phones in dark mode get the lighter dark. */
 export const paletteFor = (theme, compact) => (theme === 'dark' && compact ? 'dark-phone' : theme);
 
+const fetched = new Map(); // theme -> the provider's style as fetched, for a repaint in another palette
 export async function fetchStyle(theme, signal, palette = theme) {
   const response = await fetch(STYLE_URL[theme] || STYLE_URL.light, { signal, credentials: 'omit' });
   if (!response.ok) throw new Error(`Map style returned ${response.status}`);
-  return quietStyle(await response.json(), palette);
+  const raw = await response.json();
+  fetched.set(theme, raw);
+  return quietStyle(raw, palette);
 }
+/** The fetched style in another palette, without asking the network again (null if never fetched). */
+export const restyled = (theme, palette) => (fetched.has(theme) ? quietStyle(fetched.get(theme), palette) : null);
 
 export function supportsWebGL() {
   try {

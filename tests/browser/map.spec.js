@@ -453,7 +453,7 @@ test.describe('campus map loading', () => {
     await ready(page);
     expect(state).toBeGreaterThan(0);
     expect(imagery).toBeGreaterThan(0);
-    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('Esri, Maxar');
+    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('Source: Esri, Vantor');
     await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('USGS');
     await expect(page.locator('.maplibregl-ctrl-attrib')).not.toContainText('OpenFreeMap');
     await expect(pill(page, 'CKB · 2')).toBeVisible();
@@ -534,7 +534,7 @@ test.describe('campus map loading', () => {
       await expect(state(page)).toHaveAttribute('data-map-state', 'partial');
       expect(served).toBeGreaterThan(0);
       // The working layer is still on the map, not swapped for the plain ground.
-      expect(await page.locator('.maplibregl-ctrl-attrib').innerText()).toMatch(/Esri, Maxar|USGS/);
+      expect(await page.locator('.maplibregl-ctrl-attrib').innerText()).toMatch(/Esri|USGS/);
       await expect(pill(page, 'CKB · 2')).toBeVisible();
       await expect(state(page).getByRole('button', { name: 'Retry map' })).toBeVisible();
     });
@@ -567,10 +567,10 @@ test.describe('campus map loading', () => {
     await page.route(STYLES, () => {}); // the vector style never answers
     await page.goto(appURL);
     await ready(page);
-    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('Esri, Maxar');
+    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('Source: Esri, Vantor');
     await page.getByRole('group', { name: 'Map style' }).getByRole('button', { name: 'Map', exact: true }).click();
     await expect(state(page)).toHaveAttribute('data-map-state', 'timeout');
-    await expect(page.locator('.maplibregl-ctrl-attrib')).not.toContainText('Esri, Maxar');
+    await expect(page.locator('.maplibregl-ctrl-attrib')).not.toContainText('Source: Esri, Vantor');
     await expect(page.locator('.maplibregl-ctrl-attrib')).not.toContainText('USGS');
     await expect(pill(page, 'CKB · 2')).toBeVisible();
   });
@@ -689,6 +689,65 @@ test.describe('campus map return trip', () => {
 
 // Every building on campus, one room each: a crowded map for the return trip.
 const ALL_BUILDINGS = ['CAB', 'CAMP', 'CKB', 'COLT', 'CTR', 'CULM', 'DHRH', 'ECEC', 'FENS', 'FMH', 'GITC', 'HUD', 'KUPF', 'MALL', 'ME', 'TIER', 'WEC', 'WEST'];
+test.describe('campus map on phones', () => {
+  test('dark mode crossing to phone width repaints the loaded map in place, tiles kept', async ({ page, appURL }) => {
+    await page.addInitScript(() => { window.__rfMapTestHooks = true; });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.setViewportSize({ width: 901, height: 800 });
+    let hold = false;
+    await page.route(STYLES, vectorStyle(async route => { if (hold) return; return emptyTile(route); })); // held tiles never answer
+    await page.goto(appURL);
+    await ready(page);
+    const ground = () => page.evaluate(() => window.__rfMap.getPaintProperty('background', 'background-color'));
+    const drawn = () => page.evaluate(() => Object.values(window.__rfMap.style.tileManagers).flatMap(m => m._inViewTiles.getAllTiles()).filter(t => t.state === 'loaded').length);
+    const desk = await ground();
+    hold = true; // from here no tile loads: what is drawn must be what was already there
+    await page.setViewportSize({ width: 899, height: 800 });
+    await expect.poll(ground).not.toBe(desk); // the lighter phone palette
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 600)));
+    expect(await drawn()).toBeGreaterThan(0); // the loaded basemap is still on screen
+    hold = false;
+    await page.setViewportSize({ width: 901, height: 800 });
+    await expect.poll(ground).toBe(desk);
+  });
+
+  test('a phone on its side with a failed map keeps the building card usable', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 568, height: 320 });
+    await page.route(STYLES, route => route.fulfill({ status: 503, body: 'Busy' }));
+    await page.goto(appURL);
+    await expect(page.locator('.map-wrap')).toHaveAttribute('data-map-status', 'base-error');
+    await page.locator('.handle').click(); // fold, then pick a building on the map
+    await expect.poll(() => page.locator('.panel').evaluate(el => Math.round(el.getBoundingClientRect().height))).toBe(44);
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 400)));
+    await pill(page, 'CKB · 2').click();
+    await expect(page.locator('section.building')).toBeVisible();
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 700)));
+    const tappable = locator => locator.evaluate(el => { const r = el.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return el === top || el.contains(top); });
+    const card = page.locator('section.building');
+    for (const target of [card.getByRole('button', { name: 'Back to all buildings' }), card.locator('details.counts summary'), card.locator('.b-room').first(), card.getByRole('button', { name: /^All .* in CKB$/ })]) {
+      await target.scrollIntoViewIfNeeded();
+      expect(await tappable(target)).toBe(true);
+    }
+  });
+
+  test('satellite credits are never off screen while its imagery is on screen', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 568, height: 320 });
+    await page.addInitScript(() => { try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
+    await satelliteRoutes(page);
+    await page.goto(appURL);
+    await ready(page);
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 500)));
+    const shown = selector => page.locator(selector).evaluate(el => getComputedStyle(el).visibility !== 'hidden');
+    // Sheet open, no room for the map: imagery and credits are hidden together.
+    expect(await shown('.maplibregl-canvas-container')).toBe(await shown('.maplibregl-ctrl-attrib'));
+    await page.locator('.handle').click();
+    await expect.poll(() => shown('.maplibregl-canvas-container')).toBe(true);
+    expect(await shown('.maplibregl-ctrl-attrib')).toBe(true);
+    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('Powered by Esri');
+    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('Vantor, Earthstar Geographics, and the GIS User Community');
+  });
+});
+
 test.describe('campus map return trip, every building', () => {
   test.use({ fixtureSchedule: [ALL_BUILDINGS.map((building, i) => ({ building, room: String(100 + i), days: [0], time_start: '09:00', time_end: '10:00', capacity: 30, course: `T ${i}`, title: 'x', instructor: 'y', term: 202690 })), { option: true }] });
   test('scrolling a cramped sheet to the bottom does not hide the pills above it', async ({ page, appURL }) => {

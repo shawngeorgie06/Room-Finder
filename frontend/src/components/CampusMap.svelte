@@ -5,7 +5,7 @@
   // same instance, so the camera and the pills survive them. Status is honest:
   // a load attempt is ready only once its tiles have loaded without an error.
   import { onMount } from 'svelte';
-  import { loadMapLibre, fetchStyle, blankStyle, satelliteStyle, supportsWebGL, status, ATTRIBUTION, paletteFor } from '../lib/basemap.js';
+  import { loadMapLibre, fetchStyle, blankStyle, satelliteStyle, supportsWebGL, status, ATTRIBUTION, paletteFor, restyled } from '../lib/basemap.js';
   import { buildingPoint } from '../lib/geo.js';
   import { buildingBand, freeCount } from '../lib/status.js';
   import { announce } from '../lib/announce.js';
@@ -221,6 +221,7 @@
     if (!live()) return;
     maplibre = lib;
     const theme = attempt.theme;
+    attempt.palette = paletteFor(theme, compact); // the layout may have changed while the library downloaded
     // A library that arrives after the watchdog still gets the plain map and
     // the pills, but no provider request: that attempt is over.
     if (!map && !create(lib, theme)) return;
@@ -338,10 +339,16 @@
   $effect(() => { const next = mode; if (shownMode !== null && next !== shownMode && map) load(); shownMode = next; });
   // Phone or desktop decides the dark palette: crossing over (a window resized, a
   // tablet turned) restyles the vector map in dark mode; satellite is the same either way.
+  // Only colours change, so a loaded map is repainted in place (a diffed style:
+  // same sources, no tiles dropped); anything else gets a fresh load.
   let shownCompact = null;
   $effect(() => {
     const next = compact;
-    if (shownCompact !== null && next !== shownCompact && map && mode === 'map' && dark()) load();
+    if (shownCompact !== null && next !== shownCompact && map && mode === 'map' && dark()) {
+      const palette = paletteFor('dark', next);
+      const style = current?.settled && current.theme === 'dark' && ['ready', 'partial'].includes(lastState) ? restyled('dark', palette) : null;
+      if (style) { map.setStyle(style, { diff: true }); current.palette = palette; } else load();
+    }
     shownCompact = next;
   });
   export function retry() {
