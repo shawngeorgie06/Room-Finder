@@ -332,6 +332,44 @@ test.describe('campus map loading', () => {
     expect(await tilesIn('loaded')).toBeGreaterThan(0);
   });
 
+  test('a tile the provider fails after the map is ready says partial, and Retry fills it', async ({ page, appURL }) => {
+    await page.addInitScript(() => { window.__rfMapTestHooks = true; });
+    let down = false;
+    await page.route(STYLES, vectorStyle(route => (down ? route.fulfill({ status: 503, body: 'Busy' }) : emptyTile(route))));
+    await page.goto(appURL);
+    await ready(page);
+    down = true;
+    await page.evaluate(() => window.__rfMap.jumpTo({ center: [-74.05, 40.7424], zoom: 13 }));
+    await expect(state(page)).toHaveAttribute('data-map-state', 'partial');
+    down = false;
+    await state(page).getByRole('button', { name: 'Retry map' }).click();
+    await ready(page);
+    const errored = () => page.evaluate(() => Object.values(window.__rfMap.style.tileManagers).flatMap(m => m._inViewTiles.getAllTiles()).filter(t => t.state === 'errored').length);
+    await expect.poll(errored).toBe(0);
+  });
+
+  test('a fresh Retry with a card open keeps the building clear of the card', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 900, height: 650 });
+    await page.addInitScript(() => { window.__rfMapTestHooks = true; });
+    let denied = true;
+    await page.route(STYLES, route => (denied ? route.fulfill({ status: 403, body: 'Denied' }) : style(route)));
+    await page.goto(appURL);
+    await expect(state(page)).toHaveAttribute('data-map-state', 'base-error');
+    await pill(page, 'CKB · 2').click();
+    await expect(page.locator('section.building')).toBeVisible();
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 900)));
+    const before = await page.locator('.map-label[data-code="CKB"]').boundingBox();
+    denied = false;
+    await state(page).getByRole('button', { name: 'Retry map' }).click();
+    await ready(page);
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 500)));
+    const after = await page.locator('.map-label[data-code="CKB"]').boundingBox();
+    expect(Math.abs(after.x - before.x)).toBeLessThan(4);
+    expect(Math.abs(after.y - before.y)).toBeLessThan(4);
+    const panel = await page.locator('.panel').boundingBox();
+    expect(after.x).toBeGreaterThan(panel.x + panel.width);
+  });
+
   test('starting offline requests nothing and says so; reconnecting makes one attempt', async ({ page, appURL }) => {
     let styleRequests = 0;
     await page.route(STYLES, route => { styleRequests++; return style(route); });
@@ -979,6 +1017,29 @@ test.describe('campus map, cramped', () => {
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 400)));
     for (const selector of ['.maplibregl-ctrl-zoom-in', '.maplibregl-ctrl-zoom-out', '.maplibregl-ctrl-attrib a[href="/credits"]']) expect(await tappable(page.locator(selector)), selector).toBe(true);
     expect(await reachable(page)).toEqual([]);
+  });
+
+  test('a phone on its side with every notice showing still has a sheet to use', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 568, height: 320 });
+    await page.route(STYLES, style);
+    await page.route('**/api/schedule-info*', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      await route.fulfill({ response, json: { ...json, status: 'current', in_session: false, has_classes_today: false } });
+    });
+    await page.goto(appURL);
+    await expect(page.locator('.map-wrap .notice').first()).toBeAttached();
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 600)));
+    expect(await page.locator('.panel').evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(110);
+    const tappable = locator => locator.evaluate(el => { const r = el.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return el === top || el.contains(top); });
+    expect(await tappable(page.locator('.handle'))).toBe(true);
+    const row = page.locator('.b-row').last();
+    await row.scrollIntoViewIfNeeded();
+    expect(await tappable(row)).toBe(true);
+    // The notices are not lost: they scroll within the bar.
+    const last = page.locator('.map-wrap .float.top .notice').last();
+    await last.scrollIntoViewIfNeeded();
+    expect(await tappable(last)).toBe(true);
   });
 
   test('a sheet folded on a phone opens as the full panel when the window widens to desktop', async ({ page, appURL }) => {

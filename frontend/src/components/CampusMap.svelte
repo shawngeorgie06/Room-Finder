@@ -279,7 +279,14 @@
     const corner = container.querySelector('.maplibregl-ctrl-bottom-right');
     if (corner) { const ro = new ResizeObserver(() => declutter()); ro.observe(corner); map.once('remove', () => ro.disconnect()); }
 
-    map.on('error', () => { if (lastState === 'ready' || lastState === 'partial') missed = true; });
+    // A tile that fails once the map is ready (a provider hiccup, or panning
+    // offline) leaves a hole MapLibre never fills again: say so, with Retry, and
+    // fill it by itself when the connection comes back.
+    map.on('error', () => {
+      if (lastState !== 'ready' && lastState !== 'partial') return;
+      missed = true;
+      if (lastState === 'ready') report('partial');
+    });
     map.on('moveend', declutter);
     map.on('resize', declutter);
     // A move the person made (not a fit or glide of ours) leaves the camera theirs.
@@ -333,7 +340,7 @@
     // started stays dead for as long as its map lives), so start a new one where
     // this one was looking. With some imagery drawn, the same map tries again.
     if (map && !(current?.tiles > 0)) {
-      camera = { center: map.getCenter(), zoom: map.getZoom() };
+      camera = { center: map.getCenter(), zoom: map.getZoom(), padding: map.getPadding() }; // padding: a chosen building stays clear of its card
       teardown();
     }
     load();

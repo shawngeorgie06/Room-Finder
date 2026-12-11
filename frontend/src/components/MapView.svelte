@@ -76,10 +76,13 @@
     queueMicrotask(() => map?.declutter?.()); // the floating UI moved: re-place the pills around it
     if (!wrap || wide()) { sheetH = 0; tight = false; cramped = false; return; }
     const H = wrap.clientHeight;
-    const used = topFloat ? topFloat.getBoundingClientRect().bottom - wrap.getBoundingClientRect().top : 80;
+    // The bar's full height, even where it is capped to scroll (below).
+    const used = topFloat ? topFloat.offsetTop + topFloat.scrollHeight : 80;
     // 96: the zoom buttons and a margin. At least 140, unless the screen is so short
     // (a phone on its side) that 140 would reach up under the bar.
-    sheetH = Math.round(Math.max(Math.min(140, H - used - 8), Math.min(H * 0.52, H - used - 96)));
+    // Never under 120 (handle, heading and a row): on a short screen with long
+    // notices the bar gives way instead, scrolling within what is left.
+    sheetH = Math.round(Math.max(Math.min(120, H * 0.6), Math.min(140, H - used - 8), Math.min(H * 0.52, H - used - 96)));
     // Too little map left for the zoom buttons: they (and the credits) wait for the
     // sheet to fold, rather than sit under the bar.
     cramped = H - used - sheetH < 80; // normally 96 are kept clear
@@ -490,6 +493,9 @@
   .cta { width: 100%; min-height: 42px; border-radius: 10px; background: var(--cta); border-color: var(--cta); color: var(--on-cta); font-size: 14px; }
 
   @media (max-width: 899px) {
+    /* The bar stops above the sheet; long notices on a short screen scroll in it. */
+    .top { max-height: calc(100% - var(--sheet-h, 52%) - 20px); overflow-y: auto; overscroll-behavior: contain; }
+    .collapsed .top { max-height: calc(100% - 64px); }
     .rule { display: none; }
     .bar { padding-left: 6px; flex: 1 1 auto; }
   }
