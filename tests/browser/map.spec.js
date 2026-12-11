@@ -1040,6 +1040,31 @@ test.describe('campus map, cramped', () => {
     const last = page.locator('.map-wrap .float.top .notice').last();
     await last.scrollIntoViewIfNeeded();
     expect(await tappable(last)).toBe(true);
+    // Folded: the zoom buttons come out clear of the notices.
+    await page.locator('.handle').click();
+    await expect.poll(() => page.locator('.panel').evaluate(el => Math.round(el.getBoundingClientRect().height))).toBe(44);
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 400)));
+    for (const selector of ['.maplibregl-ctrl-zoom-in', '.maplibregl-ctrl-zoom-out']) expect(await tappable(page.locator(selector)), selector).toBe(true);
+  });
+
+  test('a short desktop window with every notice and a failed map keeps the building list usable', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 900, height: 400 });
+    await page.route(STYLES, route => route.fulfill({ status: 503, body: 'Busy' }));
+    await page.route('**/api/schedule-info*', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      await route.fulfill({ response, json: { ...json, status: 'current', in_session: false, has_classes_today: false } });
+    });
+    await page.goto(appURL);
+    await expect(page.locator('.map-wrap')).toHaveAttribute('data-map-status', 'base-error');
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 600)));
+    const tappable = locator => locator.evaluate(el => { const r = el.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return el === top || el.contains(top); });
+    for (const target of [page.locator('.finder'), page.locator('.b-row').last()]) {
+      await target.scrollIntoViewIfNeeded();
+      expect(await tappable(target)).toBe(true);
+    }
+    await page.locator('.b-row').last().click();
+    await expect(page.getByRole('dialog')).toBeVisible();
   });
 
   test('a sheet folded on a phone opens as the full panel when the window widens to desktop', async ({ page, appURL }) => {

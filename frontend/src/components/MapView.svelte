@@ -74,7 +74,9 @@
     stacked = !!wrap && wide() && wrap.clientWidth < 1000;
     stackTop = stacked && topFloat ? topFloat.offsetHeight + 28 : 0;
     queueMicrotask(() => map?.declutter?.()); // the floating UI moved: re-place the pills around it
-    if (!wrap || wide()) { sheetH = 0; tight = false; cramped = false; return; }
+    if (!wrap) return;
+    // Desktop: the panel runs from its top to 16px above the bottom of the map.
+    if (wide()) { sheetH = 0; cramped = false; tight = !!panel && tooShort(wrap.clientHeight - panel.offsetTop - 16); return; }
     const H = wrap.clientHeight;
     // The bar's full height, even where it is capped to scroll (below).
     const used = topFloat ? topFloat.offsetTop + topFloat.scrollHeight : 80;
@@ -86,14 +88,17 @@
     // Too little map left for the zoom buttons: they (and the credits) wait for the
     // sheet to fold, rather than sit under the bar.
     cramped = H - used - sheetH < 80; // normally 96 are kept clear
-    // What stays put above and below the list or card's scroll region (handle, warning,
-    // header, footer). On a short phone with a warning and a long notice above, that can
-    // leave the list no room at all; then the sheet scrolls as one instead.
+    tight = tooShort(sheetH);
+  }
+  // What stays put above and below the list or card's scroll region (handle, warning,
+  // header, footer). On a short screen with a warning and long notices, that can leave
+  // the list no room at all; then the panel scrolls as one instead.
+  function tooShort(room) {
     const section = panel?.querySelector(':scope > section');
     const scroller = section?.querySelector(':scope > .scroll');
-    if (!section || !scroller) { tight = false; return; }
+    if (!section || !scroller) return false;
     const fixed = [...panel.children, ...section.children].filter(el => el !== section && el !== scroller).reduce((sum, el) => sum + el.offsetHeight, 0);
-    tight = sheetH - fixed < 140;
+    return room - fixed < 140;
   }
   // The sheet's fixed parts change with the warning and with list or card.
   $effect(() => { void problem; void code; void geoNote; void spanError; tick().then(measure); });
@@ -495,7 +500,7 @@
   @media (max-width: 899px) {
     /* The bar stops above the sheet; long notices on a short screen scroll in it. */
     .top { max-height: calc(100% - var(--sheet-h, 52%) - 20px); overflow-y: auto; overscroll-behavior: contain; }
-    .collapsed .top { max-height: calc(100% - 64px); }
+    .collapsed .top { max-height: calc(100% - 136px); } /* clear of the zoom buttons above the folded sheet */
     .rule { display: none; }
     .bar { padding-left: 6px; flex: 1 1 auto; }
   }
@@ -503,7 +508,7 @@
     .map-wrap { height: 100dvh; }
     .top { top: 16px; left: 376px; right: 16px; }
     .bar { flex: 0 1 auto; min-width: 0; }
-    .stacked .top { left: 16px; }
+    .stacked .top { left: 16px; max-height: calc(100% - 200px); overflow-y: auto; overscroll-behavior: contain; } /* the panel below keeps room */
     .stacked .panel { top: var(--stack-top, 84px); max-height: calc(100% - var(--stack-top, 84px) - 16px); }
     .panel { left: 16px; right: auto; top: 16px; bottom: auto; width: 344px; height: auto; max-height: calc(100% - 32px); border-radius: 14px; border-bottom: 1px solid var(--line); }
     .sheet-top { display: none; }
