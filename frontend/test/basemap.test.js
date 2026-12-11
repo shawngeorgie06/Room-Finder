@@ -2,15 +2,18 @@ import { describe, it, expect } from 'vitest';
 import { satelliteStyle, quietStyle, paletteFor, blankStyle } from '../src/lib/basemap.js';
 
 describe('satellite imagery', () => {
-  it('is Esri World Imagery over USGS, drawn exactly as photographed in both themes', () => {
+  it('with a key is Esri World Imagery asked with it; without one, New Jersey photos; never dimmed', () => {
     for (const theme of ['light', 'dark']) {
-      const style = satelliteStyle(theme);
-      expect(style.sources.esri.tiles[0]).toContain('server.arcgisonline.com/ArcGIS/rest/services/World_Imagery');
-      expect(style.sources.esri.attribution).toContain('Esri');
-      expect(style.layers.map(l => l.id)).toEqual(['background', 'usgs', 'esri']);
-      for (const layer of style.layers.filter(l => l.type === 'raster')) {
-        const paint = Object.keys(layer.paint || {});
-        expect(paint.filter(k => k !== 'raster-fade-duration')).toEqual([]); // no dimming, tint or contrast
+      const keyed = satelliteStyle(theme, 'K1'), open = satelliteStyle(theme, '');
+      expect(keyed.sources.photo.tiles[0]).toContain('ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery');
+      expect(keyed.sources.photo.tiles[0]).toContain('token=K1');
+      expect(keyed.sources.photo.attribution).toContain('Powered by Esri');
+      expect(open.sources.photo.tiles[0]).toContain('maps.nj.gov');
+      for (const style of [keyed, open]) {
+        expect(style.layers.map(l => l.id)).toEqual(['background', 'usgs', 'photo']);
+        for (const layer of style.layers.filter(l => l.type === 'raster')) {
+          expect(Object.keys(layer.paint || {}).filter(k => k !== 'raster-fade-duration')).toEqual([]); // no dimming, tint or contrast
+        }
       }
     }
   });

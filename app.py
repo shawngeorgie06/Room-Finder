@@ -522,6 +522,10 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
     app.config['FORCE_HTTPS'] = force_https
     # Canonical origin for sitemap/canonical/social tags, e.g. https://rooms.example.edu
     app.config['SITE_URL'] = os.environ.get('SITE_URL', '').strip().rstrip('/')
+    # ArcGIS Location Platform key for satellite imagery (Esri World Imagery).
+    # A browser key, restricted by referrer in the ArcGIS dashboard; without one,
+    # satellite view uses New Jersey's public orthophotos instead.
+    app.config['ARCGIS_API_KEY'] = os.environ.get('ARCGIS_API_KEY', '').strip()
     app.config['VISIT_DB_PATH'] = visit_db_path or os.environ.get(
         'VISIT_DB_PATH', os.path.join(app.instance_path, 'visits.sqlite3')
     )
@@ -687,7 +691,7 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
 
     @app.context_processor
     def inject_site_url():
-        return {'site_url': _site_url(), 'frontend_assets': frontend_assets}
+        return {'site_url': _site_url(), 'frontend_assets': frontend_assets, 'arcgis_key': app.config['ARCGIS_API_KEY']}
 
     @app.after_request
     def add_availability_headers(response):

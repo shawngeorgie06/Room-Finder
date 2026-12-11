@@ -6,10 +6,11 @@
 //
 // OpenFreeMap: free, no API key, no registration (https://openfreemap.org).
 // Data © OpenMapTiles © OpenStreetMap contributors; credited in the map, with
-// the style licences on /credits. Satellite view is Esri World Imagery: summer,
-// near-midday photography in natural colour, the kind Apple and Google Maps
-// show (soft shadows, sharp to rooftop level), over USGS orthoimagery (public
-// domain) wherever Esri has a gap. Shown as it is: no dimming or tint.
+// the style licences on /credits. Satellite view, with the site's ArcGIS key, is
+// Esri World Imagery: summer, near-midday photography in natural colour, the
+// kind Apple and Google Maps show (soft shadows, sharp to rooftop level).
+// Without a key it is New Jersey's 2020 orthophotos. Either way over USGS
+// orthoimagery (public domain) for any gap, shown as photographed: no dimming.
 
 export const STYLE_URL = { light: 'https://tiles.openfreemap.org/styles/positron', dark: 'https://tiles.openfreemap.org/styles/dark' };
 
@@ -87,25 +88,34 @@ export function quietStyle(style, palette = 'light') {
   return { ...rest, sources, layers };
 }
 
-export const ESRI_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+// Esri World Imagery through ArcGIS Location Platform, with the site's key
+// (set on the server as ARCGIS_API_KEY and handed over in a meta tag).
+export const ESRI_TILES = 'https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+// Without a key: New Jersey's 2020 orthophotos (NJ Office of GIS), free to use.
+export const NJ_TILES = 'https://maps.nj.gov/arcgis/rest/services/Basemap/Orthos_Natural_2020_NJ_WM/MapServer/tile/{z}/{y}/{x}';
+const NJ_CREDIT = '<a href="https://njgin.nj.gov/" target="_blank" rel="noopener">Imagery: NJ Office of GIS, 2020</a>';
+export const arcgisKey = () => globalThis.document?.querySelector('meta[name="rf-arcgis-key"]')?.content?.trim() || '';
 export const USGS_TILES = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}';
 // Esri's own wording (the service's copyrightText), with "Powered by Esri" as it requires.
 const ESRI_CREDIT = '<a href="https://www.esri.com/" target="_blank" rel="noopener">Powered by Esri</a> | Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community';
 const USGS_CREDIT = '<a href="https://www.usgs.gov/programs/national-geospatial-program/national-map" target="_blank" rel="noopener">USDA, USGS The National Map</a>';
 /** Aerial photography under the pills, exactly as photographed, in both themes. */
-export const satelliteStyle = theme => ({
+export const satelliteStyle = (theme, key = arcgisKey()) => ({
   version: 8,
   sources: {
     // USGS first: it needs few tiles (to zoom 16), so it is asked first and
-    // never waits behind Esri's many.
+    // never waits behind the main imagery's many.
     usgs: { type: 'raster', tiles: [USGS_TILES], tileSize: 256, maxzoom: 16, attribution: USGS_CREDIT },
-    // Esri World Imagery: sub-metre photography, cached to zoom 19 over campus.
-    esri: { type: 'raster', tiles: [ESRI_TILES], tileSize: 256, maxzoom: 19, attribution: ESRI_CREDIT },
+    photo: key
+      // Esri World Imagery: sub-metre summer photography, to zoom 19 over campus.
+      ? { type: 'raster', tiles: [`${ESRI_TILES}?token=${encodeURIComponent(key)}`], tileSize: 256, maxzoom: 19, attribution: ESRI_CREDIT }
+      // NJ's 2020 orthophotos: 1 ft pixels, cached in Web Mercator to zoom 20.
+      : { type: 'raster', tiles: [NJ_TILES], tileSize: 256, minzoom: 8, maxzoom: 20, bounds: [-75.6, 38.9, -73.88, 41.36], attribution: NJ_CREDIT },
   },
   layers: [
     { id: 'background', type: 'background', paint: { 'background-color': theme === 'dark' ? '#101113' : '#d9d6cf' } },
     { id: 'usgs', type: 'raster', source: 'usgs' },
-    { id: 'esri', type: 'raster', source: 'esri', paint: { 'raster-fade-duration': 200 } },
+    { id: 'photo', type: 'raster', source: 'photo', paint: { 'raster-fade-duration': 200 } },
   ],
 });
 
