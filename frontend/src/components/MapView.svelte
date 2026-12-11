@@ -52,7 +52,10 @@
     const top = topFloat ? topFloat.getBoundingClientRect().bottom - W.top + 16 : 24;
     const P = panel?.getBoundingClientRect();
     if (wide()) return { top, left: P ? P.right - W.left + 24 : 24, right: 40, bottom: 56 };
-    return { top, left: 64, right: 24, bottom: P && !collapsed ? W.bottom - P.top + 40 : 60 }; // left: the zoom buttons
+    // Always framed for the open sheet (sheetH is its open height), so a fit made
+    // while it is folded (a late font, say) matches the one Back makes later.
+    const open = sheetH || (P ? W.bottom - P.top : 0);
+    return { top, left: 64, right: 24, bottom: open + 40 }; // left: the zoom buttons
   }
   /** The floating UI over the map, where a pill could never be tapped. */
   function obstacles() {

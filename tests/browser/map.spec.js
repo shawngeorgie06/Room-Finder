@@ -616,6 +616,31 @@ test.describe('campus map return trip, every building', () => {
 });
 
 test.describe('campus map sheet on phones', () => {
+  test('a font that lands while the sheet is folded frames the campus as Back will', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route(/overpass-latin-wght-normal-[^/]*\.woff2$/, async route => { await held; await route.fallback(); });
+    await page.route(STYLES, style);
+    await page.goto(appURL, { waitUntil: 'domcontentloaded' }); // "load" would wait for the held font
+    await ready(page);
+    await page.locator('.handle').click(); // fold the sheet
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 500)));
+    release(); // the font lands now
+    await page.evaluate(() => document.fonts.ready);
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 800)));
+    await page.locator('.handle').click(); // open it again
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 900)));
+    const before = await shownPills(page);
+    expect(before.length).toBeGreaterThan(0);
+    await page.locator(`.map-label[data-code="${before[0]}"]`).focus();
+    await page.keyboard.press('Enter');
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 900)));
+    await page.getByRole('button', { name: 'Back to all buildings' }).click();
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1100)));
+    expect(await shownPills(page)).toEqual(before);
+  });
+
   for (const [width, height] of [[320, 568], [390, 844]]) {
     test(`at ${width}px a folded sheet with a map failure keeps its handle and style switch in reach of Tab`, async ({ page, appURL }) => {
       await page.setViewportSize({ width, height });
