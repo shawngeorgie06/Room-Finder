@@ -224,8 +224,8 @@ button.row:active, a.row:active { background: var(--line); }
 .maplibregl-ctrl-group.maplibregl-ctrl-group button { width: 36px; height: 36px; }
 .maplibregl-ctrl-group.maplibregl-ctrl-group button + button { border-top: 1px solid var(--line); }
 .maplibregl-ctrl-group.maplibregl-ctrl-group button:hover { background-color: var(--surface-2); }
-.maplibregl-ctrl-attrib.maplibregl-ctrl-attrib { background: color-mix(in srgb, var(--surface) 82%, transparent); color: var(--text-2); border-radius: 6px 0 0 0; }
-.maplibregl-ctrl-attrib.maplibregl-ctrl-attrib a { color: var(--text-2); white-space: nowrap; }
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib { background: color-mix(in srgb, var(--surface) 86%, transparent); color: var(--text-2); border-radius: 6px 0 0 0; }
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib a { color: var(--text-2); white-space: nowrap; }
 @media (prefers-color-scheme: dark) {
   .maplibregl-ctrl-group.maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
 }
@@ -234,8 +234,14 @@ button.row:active, a.row:active { background: var(--line); }
   display: inline-block; padding: 6px 11px 5px; border: 0; border-radius: 999px;
   background: var(--surface); color: var(--text); font: 700 13px/1.2 var(--font); white-space: nowrap;
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.14), 0 4px 14px rgb(0 0 0 / 0.12); cursor: pointer;
-  transition: background-color 0.15s, color 0.15s;
+  transition: background-color 0.15s, color 0.15s, transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.18s;
+  animation: pill-in 0.32s cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
+.map-label:active { transform: scale(0.96); }
+.map-label[aria-pressed='true'] { transform: scale(1.08); box-shadow: 0 2px 4px rgb(0 0 0 / 0.2), 0 8px 22px rgb(0 0 0 / 0.22); }
+.map-label.bump { animation: pill-bump 0.45s ease-out; }
+@keyframes pill-in { from { opacity: 0; transform: translateY(6px) scale(0.85); } }
+@keyframes pill-bump { 40% { transform: scale(1.14); } }
 .map-label[data-band='busy'] { color: var(--text-2); }
 .map-label:hover { background: var(--surface-2); }
 .map-label[aria-pressed='true'] { background: var(--ink); color: var(--on-ink); }

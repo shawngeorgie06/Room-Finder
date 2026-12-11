@@ -10,7 +10,10 @@
   import { panelFloor } from '../lib/search.js';
   import { heatShape } from '../lib/store.js';
   import { announce } from '../lib/announce.js';
-  import { tick } from 'svelte';
+  import { tick, onMount } from 'svelte';
+  import { fly, fade } from 'svelte/transition';
+  import { cubicOut } from 'svelte/easing';
+  import { queryKey } from '../lib/store.js';
   import CampusMap from './CampusMap.svelte';
   import Icon from './Icon.svelte';
   import WhenBar from './WhenBar.svelte';
@@ -19,14 +22,54 @@
   let map = $state();
   let panel = $state();
   let status = $state({ state: 'loading', message: 'Loading map. You can use the building list while waiting.', fallback: true });
-  let spanError = $state('');
   let geoNote = $state('');
   let collapsed = $state(false); // phones: the sheet folded down to show the whole map
+  let wrap = $state(), topFloat = $state();
+  let sheetH = $state(0); // phones: the sheet's height, bounded so the map keeps room for its controls
   const problem = $derived(!['ready', 'loading'].includes(status.state));
-  // Fit the campus into the part of the map the panel and bar leave visible.
-  const wide = globalThis.matchMedia?.('(min-width: 900px)').matches;
-  const fit = wide ? { top: 90, left: 390, right: 40, bottom: 60 } : { top: 150, left: 60, right: 24, bottom: 60 + Math.round((globalThis.innerHeight || 800) * 0.45) };
   const span = $derived(currentSpan());
+  // A quick-filter error shows only while its query is the one on screen.
+  const spanError = $derived(app.spanError && app.spanErrorFor === queryKey(app.query) ? app.spanError : '');
+  const reduced = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const wideQuery = globalThis.matchMedia?.('(min-width: 900px)');
+  let isWide = $state(!!wideQuery?.matches);
+  const wide = () => isWide;
+  const motion = (d = 220) => (reduced() ? 0 : d);
+
+  // Map or Satellite, remembered on this device only.
+  let mode = $state((() => { try { return localStorage.getItem('rf_map_mode') === 'satellite' ? 'satellite' : 'map'; } catch { return 'map'; } })());
+  function setMode(next) {
+    mode = next;
+    try { localStorage.setItem('rf_map_mode', next); } catch { /* private mode: this visit only */ }
+    announce(next === 'satellite' ? 'Satellite view.' : 'Map view.');
+  }
+
+  /** The room the bar and panel take, measured, for fitting and gliding the map. */
+  function fit() {
+    if (!wrap) return {};
+    const W = wrap.getBoundingClientRect();
+    const top = topFloat ? topFloat.getBoundingClientRect().bottom - W.top + 16 : 24;
+    const P = panel?.getBoundingClientRect();
+    if (wide()) return { top, left: P ? P.right - W.left + 24 : 24, right: 40, bottom: 56 };
+    return { top, left: 64, right: 24, bottom: P && !collapsed ? W.bottom - P.top + 40 : 60 }; // left: the zoom buttons
+  }
+  // Phones: the sheet takes about half the map but always leaves the bar,
+  // its warnings and the zoom buttons a clear band above it.
+  function measure() {
+    if (!wrap || wide()) { sheetH = 0; return; }
+    const H = wrap.clientHeight;
+    const used = topFloat ? topFloat.getBoundingClientRect().bottom - wrap.getBoundingClientRect().top : 80;
+    sheetH = Math.round(Math.max(140, Math.min(H * 0.52, H - used - 96))); // 96: the zoom buttons and a margin
+  }
+  onMount(() => {
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(wrap);
+    if (topFloat) ro.observe(topFloat);
+    const onWide = () => { isWide = !!wideQuery?.matches; measure(); };
+    wideQuery?.addEventListener?.('change', onWide);
+    return () => { ro.disconnect(); wideQuery?.removeEventListener?.('change', onWide); };
+  });
 
   // ── The building list ──
   const totals = $derived(app.buildings.reduce((t, b) => ({ free: t.free + freeCount(b), all: t.all + b.total_rooms }), { free: 0, all: 0 }));
@@ -97,32 +140,41 @@
       selectMapBuilding(b.building);
       announce(`${b.building_metadata?.name || b.building}: ${freeCount(b)} rooms free.`);
     }
+    await tick();
+    map?.focusBuilding(b.building); // glide it into the part of the map the card leaves clear
     // Keyboard focus follows into the card it opened.
-    if (from) { await tick(); panel?.querySelector('.b-head h2')?.focus(); }
+    if (from) panel?.querySelector('.b-head h2')?.focus();
   }
   async function back() {
     const was = code;
     clearMapBuilding();
     await tick();
+    map?.refit(true);
     // Back to the pill or row that opened it; a hidden or removed pill falls back to the list row.
     const pill = launcher?.classList.contains('map-label') ? document.querySelector(`.map-label[data-code="${CSS.escape(was)}"]`) : null;
     (pill && pill.tabIndex >= 0 ? pill : panel?.querySelector(`[data-focus-key="building:${CSS.escape(was)}"]`))?.focus();
     launcher = null;
   }
-  // A quick-filter error belongs to the query it was about; any change clears it.
-  let errorFor = '';
-  $effect.pre(() => { const key = JSON.stringify(app.query); if (key !== errorFor) spanError = ''; });
-  function pick(id) {
-    errorFor = JSON.stringify(app.query);
-    spanError = setSpan(id);
-  }
+  function pick(id) { setSpan(id); }
 </script>
 
-<h1 class="sr-only">Campus</h1>
-<div class="map-wrap" class:collapsed>
-  <CampusMap bind:this={map} buildings={app.buildings} selected={code} {fit} onselect={(b, button) => choose(b, button)} onstatus={s => (status = s)} />
+{#snippet modes()}
+  <div class="mode-buttons" role="group" aria-label="Map style">
+    <button type="button" aria-pressed={mode === 'map'} onclick={() => setMode('map')}>Map</button>
+    <button type="button" aria-pressed={mode === 'satellite'} onclick={() => setMode('satellite')}>Satellite</button>
+  </div>
+{/snippet}
+{#snippet mapStatus()}
+  <div class="card note map-status" data-map-state={status.state}><p>{status.message}</p>
+    {#if ['base-error', 'timeout', 'labels-error'].includes(status.state)}<button type="button" class="btn small" onclick={() => map?.retry()}>Retry map</button>{/if}
+  </div>
+{/snippet}
 
-  <div class="float top">
+<h1 class="sr-only">Campus</h1>
+<div class="map-wrap" class:collapsed class:satellite={mode === 'satellite'} data-map-status={status.state} bind:this={wrap} style={sheetH ? `--sheet-h:${sheetH}px` : ''}>
+  <CampusMap bind:this={map} buildings={app.buildings} selected={code} {mode} {fit} onselect={(b, button) => choose(b, button)} onstatus={s => (status = s)} />
+
+  <div class="float top" bind:this={topFloat}>
     <div class="bar card">
       <WhenBar compact />
       <span class="rule" aria-hidden="true"></span>
@@ -132,22 +184,25 @@
         {/each}
       </div>
     </div>
-    {#if spanError}<p class="card note" role="alert">{spanError}</p>{/if}
-    {#if problem}
-      <div class="card note map-status" data-map-state={status.state}><p>{status.message}</p>
-        {#if ['base-error', 'timeout', 'labels-error'].includes(status.state)}<button type="button" class="btn small" onclick={() => map?.retry()}>Retry map</button>{/if}
-      </div>
-    {/if}
+    {#if spanError}<p class="card note" role="alert" transition:fade={{ duration: motion(150) }}>{spanError}</p>{/if}
+    {#if problem && isWide}{@render mapStatus()}{/if}
   </div>
 
+  {#if isWide}<div class="modes card">{@render modes()}</div>{/if}
+
   <div class="card panel" bind:this={panel}>
-    <button type="button" class="handle" aria-expanded={!collapsed} onclick={() => (collapsed = !collapsed)}>
-      <span class="grip" aria-hidden="true"></span>
-      <span class="sr-only">{collapsed ? 'Show the building list' : 'Show the whole map'}</span>
-    </button>
+    <div class="sheet-top">
+      <button type="button" class="handle" aria-expanded={!collapsed} onclick={() => (collapsed = !collapsed)}>
+        <span class="grip" aria-hidden="true"></span>
+        <span class="sr-only">{collapsed ? 'Show the building list' : 'Show the whole map'}</span>
+      </button>
+      <!-- Phones: the style switch and any map warning live in the sheet, leaving the map clear. -->
+      {#if !isWide}<div class="modes inline">{@render modes()}</div>{/if}
+    </div>
+    {#if problem && !isWide}<div class="sheet-note">{@render mapStatus()}</div>{/if}
 
     {#if code}
-      <section class="building" aria-label="{summary?.building_metadata?.name || code}">
+      <section class="building" aria-label="{summary?.building_metadata?.name || code}" in:fly={{ x: 28, duration: motion(260), easing: cubicOut }}>
         <header class="b-head">
           <button type="button" class="icon-btn back" aria-label="Back to all buildings" onclick={back}><Icon name="back" size={20} /></button>
           <div class="b-ident">
@@ -165,7 +220,10 @@
                 <span class="bar-h" class:now={x.h === nowHour} style="--l:{heat.total_rooms ? x.n / heat.total_rooms : 0}" title="{hourWord(x.h)}: {x.n} of {heat.total_rooms} rooms in use"></span>
               {/each}
             </div>
-            <p class="sr-only">Rooms in use on {parts.day}: {hours.map(x => `${hourWord(x.h)} ${x.n} of ${heat.total_rooms}`).join(', ')}.</p>
+            <details class="counts">
+              <summary>Hourly counts</summary>
+              <ul>{#each hours as x (x.h)}<li><span class="mono">{hourWord(x.h)}</span> {x.n} of {heat.total_rooms} in use</li>{/each}</ul>
+            </details>
           {:else}
             <p class="faint h-wait">{app.data.busy ? 'Loading the day…' : 'Hourly use unavailable.'}</p>
           {/if}
@@ -194,7 +252,7 @@
         </div>
       </section>
     {:else}
-      <section class="buildings" aria-label="Building list">
+      <section class="buildings" aria-label="Building list" in:fly={{ x: -28, duration: motion(260), easing: cubicOut }}>
         <header class="l-head">
           <h2>Buildings</h2>
           <span class="totals muted"><strong class="num">{app.shown ? totals.free : '–'}</strong> of {app.shown ? totals.all : '–'} rooms free</span>
@@ -249,8 +307,20 @@
   }
   .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); }
   /* Above Leaflet's controls (z-index 1000). */
-  .float { position: absolute; z-index: 1001; display: grid; gap: 8px; justify-items: start; pointer-events: none; }
+  .float { position: absolute; z-index: 1001; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; pointer-events: none; }
   .float > * { pointer-events: auto; }
+  .float > .note { flex-basis: 100%; }
+  .modes { position: absolute; z-index: 1001; top: 16px; right: 16px; padding: 4px; }
+  .mode-buttons { display: flex; gap: 2px; }
+  .modes.inline { position: static; padding: 0; margin-left: auto; }
+  .modes.inline button { min-height: 30px; padding: 0 10px; font-size: 12px; }
+  .modes button {
+    min-height: 34px; padding: 0 11px; border: 0; border-radius: 9px; background: transparent;
+    color: var(--text-2); font-size: 13px; font-weight: 600; transition: background-color 0.15s, color 0.15s;
+  }
+  .modes button:hover { background: var(--surface-2); color: var(--text); }
+  .modes button[aria-pressed='true'] { background: var(--ink); color: var(--on-ink); }
+  @media (prefers-color-scheme: dark) { .modes button[aria-pressed='true'] { background: var(--text); color: var(--bg); } }
   .top { top: 10px; left: 10px; right: 10px; }
 
   .bar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; max-width: 100%; padding: 5px 6px; }
@@ -269,17 +339,20 @@
 
   /* The panel: a sheet on phones, a column on desktop. */
   .panel {
-    position: absolute; z-index: 1002; left: 0; right: 0; bottom: 0; height: 52%;
+    position: absolute; z-index: 1002; left: 0; right: 0; bottom: 0; height: var(--sheet-h, 52%);
     display: flex; flex-direction: column; overflow: hidden;
-    border-radius: 18px 18px 0 0; border-bottom: 0; transition: height 0.25s ease;
+    border-radius: 18px 18px 0 0; border-bottom: 0; transition: height 0.32s cubic-bezier(0.2, 0.8, 0.2, 1);
   }
-  .collapsed .panel { height: 30px; }
+  .collapsed .panel { height: 44px; }
   /* Zoom buttons and credits sit above the sheet, never under it. */
-  .map-wrap :global(.maplibregl-ctrl-bottom-left), .map-wrap :global(.maplibregl-ctrl-bottom-right) { bottom: 52%; transition: bottom 0.25s ease; }
+  .map-wrap :global(.maplibregl-ctrl-bottom-left), .map-wrap :global(.maplibregl-ctrl-bottom-right) { bottom: var(--sheet-h, 52%); transition: bottom 0.32s cubic-bezier(0.2, 0.8, 0.2, 1); }
   /* Credits wrap rather than run under the zoom buttons on narrow screens. */
   .map-wrap :global(.maplibregl-ctrl-bottom-right .maplibregl-ctrl-attrib) { max-width: calc(100vw - 64px); }
-  .collapsed :global(.maplibregl-ctrl-bottom-left), .collapsed :global(.maplibregl-ctrl-bottom-right) { bottom: 30px; }
-  .handle { display: grid; place-items: center; flex: none; height: 22px; border: 0; background: transparent; padding: 0; }
+  .collapsed :global(.maplibregl-ctrl-bottom-left), .collapsed :global(.maplibregl-ctrl-bottom-right) { bottom: 44px; }
+  .sheet-top { position: relative; display: flex; align-items: center; flex: none; min-height: 26px; padding: 4px 10px 0; }
+  .handle { position: absolute; left: 50%; top: 0; transform: translateX(-50%); display: grid; place-items: center; width: 88px; height: 26px; border: 0; background: transparent; padding: 0; }
+  .sheet-note { padding: 6px 10px 0; }
+  .sheet-note .note { box-shadow: none; }
   .grip { width: 38px; height: 5px; border-radius: 3px; background: var(--line-strong); }
   .collapsed .panel > section { visibility: hidden; }
   .panel > section { display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -332,6 +405,9 @@
   .bar-h { flex: 1; height: calc(6px + var(--l) * 24px); border-radius: 2px; background: var(--text-3); }
   .bar-h.now { background: var(--accent-text); }
   .h-wait { margin: 0; font-size: 13px; min-height: 30px; }
+  .counts { margin-top: 8px; font-size: 12px; color: var(--text-2); }
+  .counts summary { cursor: pointer; width: max-content; min-height: 24px; color: var(--text-2); }
+  .counts ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 2px 10px; margin: 6px 0 0; padding: 0; list-style: none; }
   .b-rooms { list-style: none; margin: 0; padding: 0; }
   .b-rooms li + li { border-top: 1px solid var(--line); }
   .b-room {
@@ -349,13 +425,13 @@
 
   @media (max-width: 899px) {
     .rule { display: none; }
-    .bar { padding-left: 6px; }
+    .bar { padding-left: 6px; flex: 1 1 auto; }
   }
   @media (min-width: 900px) {
     .map-wrap { height: 100dvh; }
-    .top { top: 16px; left: 376px; right: auto; max-width: calc(100% - 392px); }
+    .top { top: 16px; left: 376px; right: auto; max-width: calc(100% - 392px - 190px); }
     .panel { left: 16px; right: auto; top: 16px; bottom: auto; width: 344px; height: auto; max-height: calc(100% - 32px); border-radius: 14px; border-bottom: 1px solid var(--line); }
-    .handle { display: none; }
+    .sheet-top { display: none; }
     .collapsed .panel > section { visibility: visible; }
     .l-head, .b-head { padding-top: 12px; }
     .map-wrap :global(.maplibregl-ctrl-bottom-left), .map-wrap :global(.maplibregl-ctrl-bottom-right),

@@ -29,6 +29,9 @@ class App {
   building = $state('');
   /** The building picked on the map: its card shows, the panel does not open. */
   mapBuilding = $state('');
+  /** A quick filter that could not be applied, and the query it belongs to (it shows only there). */
+  spanError = $state('');
+  spanErrorFor = $state('');
   filtersOpen = $state(false);
   finderOpen = $state(false);
   searchOpen = $state(false);
@@ -148,18 +151,49 @@ export function currentSpan(query = app.query) {
   if (query.for === 60) return '60';
   return query.for ? '' : 'now';
 }
+// A quick filter the server then rejects (a live window that ended at the
+// clock boundary) is undone: the filter that was showing comes back.
+let pendingSpan = null;
+
+function spanFail(message, query = app.query) {
+  app.spanError = message;
+  app.spanErrorFor = queryKey(query);
+  return message;
+}
+
 export function setSpan(id) {
-  const base = { ...app.query, until: '', for: 0 };
+  const prev = app.query;
+  const base = { ...prev, until: '', for: 0 };
   if (id === '30') base.for = 30;
   if (id === '60') base.for = 60;
   if (id === 'day') base.until = '23:59';
-  // A duration may not run past midnight: the server rejects it, so say so here.
-  const start = toMinutes(base.at || contextParts().time24);
-  if (base.for && start !== null && start + base.for > 24 * 60) {
-    return `Only ${duration(24 * 60 - start)} are left in the day after ${clockFromHHMM(base.at || contextParts().time24)}. Pick a shorter time or an earlier start.`;
+  // The start is the planned time, or the campus clock (server-corrected) when live.
+  const startAt = base.at || R.campusTime(new Date(Date.now() + (app.data.offset ?? 0))).at;
+  const start = toMinutes(startAt);
+  if (start !== null && base.for && start + base.for > 24 * 60) {
+    return spanFail(`Only ${duration(24 * 60 - start)} are left in the day after ${clockFromHHMM(startAt)}. Pick a shorter time or an earlier start.`);
   }
-  return applyQuery(base);
+  if (start !== null && base.until && toMinutes(base.until) <= start) {
+    return spanFail(`It's already ${clockFromHHMM(startAt)}, so there's nothing left of the day to filter by.`);
+  }
+  const error = applyQuery(base);
+  if (error) return spanFail(error);
+  app.spanError = '';
+  pendingSpan = { prev, key: queryKey(normalizeQuery(base)) };
+  return '';
 }
+
+store.subscribe(state => {
+  if (!pendingSpan || state.busy) return;
+  const span = pendingSpan;
+  pendingSpan = null;
+  if (TERMINAL.has(state.phase) && queryKey(state.target.query) === span.key) {
+    queueMicrotask(() => { // outside the store's own notification
+      store.setTarget({ query: span.prev });
+      spanFail('That filter has run out for today, so the previous one is back.', span.prev);
+    });
+  }
+});
 
 export function isPinned(building, room) {
   return app.pins.includes(pinKey(building, room));

@@ -1,26 +1,28 @@
 <script>
-  // The campus map: a text-free MapLibre basemap (lib/basemap.js) and one
-  // native button per building, "CKB · 13", as the only labels. Status is
-  // honest: loading, ready, offline, failed or timed out, each with words, and
-  // the building list is always the way that never needs the map.
+  // The campus map: one MapLibre instance for the life of the view, a
+  // text-free basemap (lib/basemap.js) and one native button per building,
+  // "CKB · 13", as the only labels. Theme, Map/Satellite and Retry restyle the
+  // same instance, so the camera and the pills survive them. Status is honest:
+  // a load attempt is ready only once its tiles have loaded without an error.
   import { onMount } from 'svelte';
-  import { loadMapLibre, fetchStyle, blankStyle, supportsWebGL, status, ATTRIBUTION } from '../lib/basemap.js';
+  import { loadMapLibre, fetchStyle, blankStyle, satelliteStyle, supportsWebGL, status, ATTRIBUTION } from '../lib/basemap.js';
   import { buildingPoint } from '../lib/geo.js';
   import { buildingBand, freeCount } from '../lib/status.js';
   import { announce } from '../lib/announce.js';
 
-  // fit: room the floating panel and bar take, as fitBounds padding {top, right, bottom, left}.
-  let { buildings = [], selected = '', fit = {}, onselect = () => {}, onstatus = () => {} } = $props();
+  // fit(): the room the floating bar and panel take now, as padding {top, right, bottom, left}.
+  let { buildings = [], selected = '', mode = 'map', fit = () => ({}), onselect = () => {}, onstatus = () => {} } = $props();
   let container;
-  let maplibre = null, map = null, markers = [];
-  let attempt = 0, timer = null, controller = null, lastState = '';
+  let maplibre = null, map = null, markers = [], credits = null;
+  let current = null, lastState = '', fitted = false;
   let failed = $state(false);
-  const TIMEOUT_MS = 12000;
-  const dark = () => globalThis.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  // Tests may shorten the watchdog (window.__rfMapTimeoutMs); people get 12 s.
+  const timeoutMs = () => (Number.isFinite(globalThis.__rfMapTimeoutMs) ? globalThis.__rfMapTimeoutMs : 12000);
+  const dark = () => !!globalThis.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  const reduced = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
   function report(state) {
-    if (state === 'base-error' || state === 'timeout' || state === 'unavailable' || state === 'offline') failed = state !== 'offline' || !map;
-    else failed = false;
+    failed = state === 'unavailable';
     onstatus(status(state));
     if (state !== lastState && state !== 'loading' && state !== 'ready') announce(status(state).message);
     lastState = state;
@@ -29,8 +31,9 @@
   const lngLat = b => { const p = buildingPoint(b.building_metadata); return p ? [p[1], p[0]] : null; };
 
   // ── Pills ──
-  // Updated in place on every refresh: a pill keeps its element (and keyboard
-  // focus); only buildings that appear or disappear add or remove one.
+  // Updated in place whenever the availability changes, whatever the tiles
+  // are doing: a pill keeps its element (and keyboard focus), and only
+  // buildings that appear or disappear add or remove one.
   function draw() {
     if (!map || !maplibre) return;
     const byCode = new Map(markers.map(m => [m.code, m]));
@@ -49,12 +52,18 @@
         button.addEventListener('click', event => { event.stopPropagation(); onselect(m.building, button); });
         m.marker = new maplibre.Marker({ element: button, anchor: 'center' }).setLngLat(at).addTo(map);
       } else m.marker.setLngLat(at);
+      const changed = m.free !== undefined && m.free !== freeCount(b);
       m.building = b;
       m.at = at;
       m.free = freeCount(b);
       m.button.dataset.band = buildingBand(b).kind;
       const text = `${b.building} · ${m.free}`;
       if (m.button.textContent !== text) m.button.textContent = text;
+      if (changed && !reduced()) { // a count that moved gives a small nudge
+        m.button.classList.remove('bump');
+        void m.button.offsetWidth;
+        m.button.classList.add('bump');
+      }
       // Led by the code, so it is told apart from the list row (named by the building).
       m.button.setAttribute('aria-label', `${b.building} on the map: ${m.free} of ${b.total_rooms} rooms free`);
       next.push(m);
@@ -97,84 +106,129 @@
     }
   }
 
-  // ── Loading ──
+  // ── Camera ──
   function campusBounds() {
     const points = buildings.map(lngLat).filter(Boolean);
     if (!points.length) return null;
     const lngs = points.map(p => p[0]), lats = points.map(p => p[1]);
     return [[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]];
   }
-  const padding = () => ({ top: 24, right: 24, bottom: 24, left: 24, ...fit });
+  /** Padding that always leaves a usable window, however small the screen. */
+  function padding() {
+    const p = { top: 24, right: 24, bottom: 24, left: 24, ...fit() };
+    const w = container?.clientWidth || 0, h = container?.clientHeight || 0;
+    const squeeze = (a, b, room) => { const over = a + b - room; return over > 0 ? [a - over * a / (a + b), b - over * b / (a + b)] : [a, b]; };
+    [p.top, p.bottom] = squeeze(p.top, p.bottom, Math.max(0, h - 60));
+    [p.left, p.right] = squeeze(p.left, p.right, Math.max(0, w - 60));
+    return p;
+  }
+  export function refit(animate = true) {
+    const bounds = campusBounds();
+    if (!map || !bounds) return;
+    map.fitBounds(bounds, { padding: padding(), maxZoom: 17, duration: animate && !reduced() ? 700 : 0 });
+    fitted = true;
+  }
+  /** Glide to a building, keeping it in the part of the map the panel leaves visible. */
+  export function focusBuilding(code) {
+    const m = markers.find(x => x.code === code);
+    if (!map || !m) return;
+    map.easeTo({ center: m.at, zoom: Math.max(map.getZoom(), 17), padding: padding(), duration: reduced() ? 0 : 650, easing: t => 1 - (1 - t) ** 3 });
+  }
 
+  // ── Loading ──
+  // Each attempt owns its state; a newer one (Retry, theme, mode) supersedes it.
   async function load() {
-    const mine = ++attempt;
-    clearTimeout(timer);
-    controller?.abort();
+    const attempt = { errored: false, settled: false, controller: new AbortController(), timer: null };
+    if (current) { current.controller.abort(); clearTimeout(current.timer); }
+    current = attempt;
+    const live = () => current === attempt;
     if (globalThis.navigator?.onLine === false) { report('offline'); return; }
     report('loading');
-    controller = new AbortController();
-    timer = setTimeout(() => { if (mine === attempt) { controller?.abort(); report('timeout'); } }, TIMEOUT_MS);
-    const theme = dark() ? 'dark' : 'light';
+    const settle = state => {
+      if (!live() || attempt.settled) return;
+      attempt.settled = true;
+      clearTimeout(attempt.timer);
+      report(state);
+    };
+    attempt.timer = setTimeout(() => { attempt.controller.abort(); settle('timeout'); }, timeoutMs());
+
     let lib;
-    try { lib = await loadMapLibre(); }
-    catch { if (mine === attempt) { clearTimeout(timer); report('unavailable'); } return; }
-    if (mine !== attempt) return;
+    try { lib = maplibre ?? await loadMapLibre(); }
+    catch { if (live()) { clearTimeout(attempt.timer); report('unavailable'); } return; }
+    if (!live()) return;
     maplibre = lib;
-    // A style that cannot load still gets a map: a plain ground with the pills
-    // in place, said to be a failure, with Retry.
+    const theme = dark() ? 'dark' : 'light';
+    if (!map && !create(lib, theme)) return;
+
+    // The basemap: satellite needs no style request; the vector style is fetched.
     let style = null;
-    try { style = await fetchStyle(theme, controller.signal); }
-    catch (error) { if (mine !== attempt || (error?.name === 'AbortError' && lastState === 'timeout')) return; }
-    if (mine !== attempt) return;
-    const failedStyle = !style;
-    try {
-      map?.remove();
-      markers = [];
-      const bounds = campusBounds();
-      map = new lib.Map({
-        container, style: style || blankStyle(theme), attributionControl: false, maxZoom: 19, minZoom: 12, dragRotate: false, pitchWithRotate: false,
-        touchPitch: false, cooperativeGestures: false,
-        ...(bounds ? { bounds, fitBoundsOptions: { padding: padding(), maxZoom: 17 } } : { center: [-74.1779, 40.7424], zoom: 16 }),
-      });
-      map.touchZoomRotate.disableRotation();
-      map.addControl(new lib.NavigationControl({ showCompass: false }), 'bottom-left');
-      map.addControl(new lib.AttributionControl({ compact: false, customAttribution: ATTRIBUTION }), 'bottom-right');
-      map.on('error', () => { if (mine === attempt && lastState !== 'ready') { clearTimeout(timer); report('base-error'); } });
-      map.once('load', () => {
-        if (mine !== attempt) return;
-        clearTimeout(timer);
-        draw();
-        report(failedStyle ? 'base-error' : 'ready');
-      });
-      map.on('moveend', declutter);
-      map.on('resize', declutter);
-    } catch {
-      if (mine !== attempt) return;
-      clearTimeout(timer);
-      report('unavailable');
+    if (mode === 'satellite') style = satelliteStyle(theme);
+    else {
+      try { style = await fetchStyle(theme, attempt.controller.signal); }
+      catch { /* a failed or timed-out style: the plain ground stays, the pills with it */ }
     }
+    if (!live()) return;
+    // Credits follow the view: the vector map's providers, or the imagery's own line.
+    if (credits) map.removeControl(credits);
+    credits = new lib.AttributionControl({ compact: false, customAttribution: ATTRIBUTION[mode === 'satellite' ? 'satellite' : 'map'] });
+    map.addControl(credits, 'bottom-right');
+    if (!style) { map.setStyle(blankStyle(theme)); settle(attempt.settled ? lastState : 'base-error'); return; }
+
+    map.setStyle(style, { diff: false });
+    // Ready only once this style's tiles have all loaded, with no error on the way.
+    const onError = () => { if (live()) { attempt.errored = true; settle('base-error'); } };
+    const onIdle = () => {
+      if (!live() || attempt.settled) return;
+      if (!attempt.errored && map.isStyleLoaded() && map.areTilesLoaded()) settle('ready');
+    };
+    map.on('error', onError);
+    map.on('idle', onIdle);
+    attempt.cleanup = () => { map?.off('error', onError); map?.off('idle', onIdle); };
+    const prev = attempt.controller.signal;
+    prev.addEventListener('abort', () => attempt.cleanup?.(), { once: true });
+  }
+
+  function create(lib, theme) {
+    try {
+      map = new lib.Map({
+        container, style: blankStyle(theme), attributionControl: false, maxZoom: 19, minZoom: 12,
+        dragRotate: false, pitchWithRotate: false, touchPitch: false, center: [-74.1779, 40.7424], zoom: 15.5,
+        fadeDuration: reduced() ? 0 : 300,
+      });
+    } catch { map = null; report('unavailable'); return false; }
+    map.touchZoomRotate.disableRotation();
+    map.addControl(new lib.NavigationControl({ showCompass: false }), 'bottom-left');
+
+    map.on('moveend', declutter);
+    map.on('resize', declutter);
+    // A gentle settle onto the campus on first show; instant with reduced motion.
+    map.once('load', () => { draw(); if (!fitted) refit(true); });
+    return true;
   }
 
   onMount(() => {
-    if (!supportsWebGL()) { failed = true; report('unavailable'); return; }
+    if (!supportsWebGL()) { report('unavailable'); return; }
     load();
-    const online = () => { if (lastState === 'offline' || lastState === 'base-error' || lastState === 'timeout') load(); };
+    const online = () => { if (['offline', 'base-error', 'timeout'].includes(lastState)) load(); };
     const offline = () => { if (lastState !== 'ready') report('offline'); };
     const scheme = globalThis.matchMedia?.('(prefers-color-scheme: dark)');
-    const restyle = () => { if (lastState === 'ready') load(); };
+    const restyle = () => load(); // the latest theme, on the same map
     addEventListener('online', online);
     addEventListener('offline', offline);
     scheme?.addEventListener?.('change', restyle);
     return () => {
-      attempt++; clearTimeout(timer); controller?.abort();
+      if (current) { current.controller.abort(); clearTimeout(current.timer); }
+      current = null;
       removeEventListener('online', online); removeEventListener('offline', offline);
       scheme?.removeEventListener?.('change', restyle);
-      map?.remove(); map = null;
+      map?.remove(); map = null; markers = []; credits = null;
     };
   });
 
-  $effect(() => { buildings; if (map?.loaded()) draw(); });
+  $effect(() => { buildings; if (map) { draw(); if (!fitted && map.loaded()) refit(false); } });
   $effect(() => { mark(selected); });
+  let shownMode = null; // the style on screen; set on first run, a later change restyles
+  $effect(() => { const next = mode; if (shownMode !== null && next !== shownMode && map) load(); shownMode = next; });
   export function retry() { load(); return true; }
 </script>
 

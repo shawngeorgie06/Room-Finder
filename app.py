@@ -427,7 +427,7 @@ ANALYTICS_PREFERENCE_ENDPOINT = '/privacy/analytics'
 ANALYTICS_OPT_OUT_COOKIE = 'room_finder_analytics'
 VISITOR_COOKIE = 'room_finder_visitor'
 # Public, indexable pages listed in sitemap.xml (path, change frequency).
-SITEMAP_PAGES = (('/', 'daily'), ('/privacy', 'yearly'), ('/terms', 'yearly'))
+SITEMAP_PAGES = (('/', 'daily'), ('/privacy', 'yearly'), ('/terms', 'yearly'), ('/credits', 'yearly'))
 
 
 # The Svelte frontend is built by Vite into static/app/ (committed; Render has
@@ -780,6 +780,10 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
     @app.route('/privacy')
     def privacy_policy():
         return render_template('privacy.html')
+
+    @app.route('/credits')
+    def credits_page():
+        return render_template('credits.html')
 
     @app.route('/terms')
     def terms_of_use():

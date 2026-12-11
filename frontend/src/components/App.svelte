@@ -63,6 +63,7 @@
   <div class="side-foot">
     <a href="/privacy">Privacy</a>
     <a href="/terms">Terms</a>
+    <a href="/credits">Credits</a>
     <button type="button" class="linklike" onclick={() => (app.cookieOpen = true)}>Cookies</button>
   </div>
 </aside>

@@ -62,11 +62,10 @@ def test_precache_includes_the_built_entry_map_chunks_and_room_building_query():
     entry = json.loads((ROOT / 'static/app/manifest.json').read_text())['src/main.js']
     for path in [entry['file'], *entry['css']]:
         assert f"'/static/app/{path}'" in precache
-    # MapLibre (and its tile worker) load lazily, so they are precached too;
-    # the basemap's third-party tiles never are.
-    assert re.search(r"'/static/app/assets/maplibre-gl-[\w-]+\.js'", precache)
-    assert re.search(r"'/static/app/assets/maplibre-gl-worker-[\w-]+\.mjs'", precache)
-    assert 'openfreemap' not in precache
+    # The map bundle is lazy and stays out of the install: its tiles are
+    # third-party and never cached, so offline the app is its lists.
+    assert 'maplibre' not in precache
+    assert 'openfreemap' not in precache and 'nationalmap' not in precache
     assert 'leaflet' not in precache
     home_query = re.search(r'const HOME_QUERY\s*=\s*new Set\(\[([\s\S]*?)\]\)', source).group(1)
     assert "'roomBuilding'" in home_query

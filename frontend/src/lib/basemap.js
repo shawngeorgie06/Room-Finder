@@ -5,15 +5,22 @@
 // loaded the first time a map is shown.
 //
 // OpenFreeMap: free, no API key, no registration (https://openfreemap.org).
-// Data © OpenMapTiles © OpenStreetMap contributors; credited in the map.
+// Data © OpenMapTiles © OpenStreetMap contributors; credited in the map, with
+// the style licences on /credits. Satellite view is USGS orthoimagery: a U.S.
+// government work in the public domain, sharp to about zoom 16 here.
 
 export const STYLE_URL = { light: 'https://tiles.openfreemap.org/styles/positron', dark: 'https://tiles.openfreemap.org/styles/dark' };
 
-export const ATTRIBUTION = [
-  '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>',
-  '<a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">© OpenMapTiles</a>',
-  '<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>',
-];
+/** Credits for what is on screen: the vector map's three, or (satellite) its source's own line. */
+export const ATTRIBUTION = {
+  map: [
+    '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>',
+    '<a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">© OpenMapTiles</a>',
+    '<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>',
+    '<a href="/credits">Credits</a>',
+  ],
+  satellite: ['<a href="/credits">Credits</a>'],
+};
 
 const TINTS = {
   light: { background: '#f1eee7', building: '#e3dfd5', water: '#cfdce4', park: '#dfe6d3', landuse_park: '#dfe6d3', landuse_residential: '#ece8e0' },
@@ -33,19 +40,40 @@ export function loadMapLibre() {
   return lib;
 }
 
-/** The style without text: no symbol layers, no sprite or glyphs to fetch, credits moved to the control. */
+/**
+ * The style without text: no symbol layers, no sprite or glyphs to fetch,
+ * pattern fills (which need the sprite) made solid, credits moved to the control.
+ */
 export function quietStyle(style, theme = 'light') {
   const tint = TINTS[theme] || TINTS.light;
   const layers = (style.layers || []).filter(layer => layer.type !== 'symbol').map(layer => {
+    let paint = layer.paint || {};
+    if ('fill-pattern' in paint) {
+      const { 'fill-pattern': _, ...rest } = paint;
+      paint = { ...rest, 'fill-color': tint.park, 'fill-opacity': rest['fill-opacity'] ?? 0.6 };
+    }
     const colour = tint[layer.id];
-    if (!colour) return layer;
     const key = layer.type === 'background' ? 'background-color' : layer.type === 'fill' ? 'fill-color' : null;
-    return key ? { ...layer, paint: { ...layer.paint, [key]: colour } } : layer;
+    if (colour && key) paint = { ...paint, [key]: colour };
+    return paint === layer.paint ? layer : { ...layer, paint };
   });
   const sources = Object.fromEntries(Object.entries(style.sources || {}).map(([id, source]) => [id, { ...source, attribution: '' }]));
   const { sprite, glyphs, ...rest } = style;
   return { ...rest, sources, layers };
 }
+
+export const SATELLITE_TILES = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}';
+const SATELLITE_CREDIT = '<a href="https://www.usgs.gov/programs/national-geospatial-program/national-map" target="_blank" rel="noopener">Imagery: USGS The National Map</a>';
+
+/** Aerial photography under the pills, a touch dimmed in dark mode. */
+export const satelliteStyle = theme => ({
+  version: 8,
+  sources: { imagery: { type: 'raster', tiles: [SATELLITE_TILES], tileSize: 256, maxzoom: 16, attribution: SATELLITE_CREDIT } },
+  layers: [
+    { id: 'background', type: 'background', paint: { 'background-color': theme === 'dark' ? '#101113' : '#d9d6cf' } },
+    { id: 'imagery', type: 'raster', source: 'imagery', paint: theme === 'dark' ? { 'raster-brightness-max': 0.72, 'raster-saturation': -0.15 } : { 'raster-saturation': -0.05 } },
+  ],
+});
 
 /** Used when the real style cannot load: a plain ground, so the pills still sit in place. */
 export const blankStyle = theme => ({ version: 8, sources: {}, layers: [{ id: 'background', type: 'background', paint: { 'background-color': TINTS[theme]?.background || TINTS.light.background } }] });

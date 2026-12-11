@@ -9,7 +9,7 @@ const style = route => route.fulfill({ json: STYLE });
 const STYLES = 'https://tiles.openfreemap.org/**';
 
 const pill = (page, text) => page.locator('.map-wrap .map-label', { hasText: text });
-const ready = page => expect(page.locator('[data-map-state]')).toHaveCount(0);
+const ready = page => expect(page.locator('.map-wrap')).toHaveAttribute('data-map-status', 'ready');
 
 test.describe('campus map', () => {
   test('pills carry free counts and credits; a pill shows the card, the card opens the panel', async ({ page, appURL, externalRequests }) => {
@@ -222,6 +222,220 @@ test.describe('campus map', () => {
     release();
     await expect(pill(page, 'CKB · 0')).toBeVisible();
     await expect(page.locator('#data-status .line')).toBeHidden();
+  });
+});
+
+// A style with a real vector source, so worker, tile and failure paths run.
+const VECTOR_STYLE = {
+  version: 8,
+  sources: { omt: { type: 'vector', tiles: ['https://tiles.openfreemap.org/test-tiles/{z}/{x}/{y}.pbf'], maxzoom: 14 } },
+  layers: [
+    { id: 'background', type: 'background', paint: { 'background-color': '#eeeeee' } },
+    { id: 'building', type: 'fill', source: 'omt', 'source-layer': 'building', paint: { 'fill-color': '#dddddd' } },
+  ],
+};
+const vectorStyle = tiles => async route => {
+  const url = route.request().url();
+  if (url.includes('/test-tiles/')) return tiles(route);
+  return route.fulfill({ json: VECTOR_STYLE });
+};
+const emptyTile = route => route.fulfill({ status: 200, contentType: 'application/x-protobuf', body: Buffer.alloc(0) });
+const deniedTile = route => route.fulfill({ status: 403, body: 'Denied' });
+const state = page => page.locator('[data-map-state]');
+
+test.describe('campus map loading', () => {
+  test('vector tiles through the worker: ready when they load, failed and kept failed when denied', async ({ page, appURL }) => {
+    let deny = false;
+    await page.route(STYLES, vectorStyle(route => (deny ? deniedTile(route) : emptyTile(route))));
+    await page.goto(appURL);
+    await ready(page);
+    deny = true;
+    await page.reload();
+    await expect(state(page)).toHaveAttribute('data-map-state', 'base-error');
+    // The map's own load event must not clear a tile failure.
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 800)));
+    await expect(state(page)).toHaveAttribute('data-map-state', 'base-error');
+    await expect(pill(page, 'CKB · 2')).toBeVisible();
+    deny = false;
+    await state(page).getByRole('button', { name: 'Retry map' }).click();
+    await ready(page);
+  });
+
+  test('a stalled style times out with the pills still on the map, and Retry recovers', async ({ page, appURL }) => {
+    await page.addInitScript(() => { window.__rfMapTimeoutMs = 1500; });
+    let stall = true;
+    await page.route(STYLES, async route => { if (stall) return; return style(route); }); // a stalled request never answers
+    await page.goto(appURL);
+    await expect(state(page)).toHaveAttribute('data-map-state', 'timeout');
+    await expect(pill(page, 'CKB · 2')).toBeVisible();
+    stall = false;
+    await state(page).getByRole('button', { name: 'Retry map' }).click();
+    await ready(page);
+    await expect(pill(page, 'CKB · 2')).toBeVisible();
+  });
+
+  test('starting offline requests nothing and says so; reconnecting makes one attempt', async ({ page, appURL }) => {
+    let styleRequests = 0;
+    await page.route(STYLES, route => { styleRequests++; return style(route); });
+    // The page believes it is offline from the start (the network itself stays up for the shell).
+    await page.addInitScript(() => {
+      window.__offline = true;
+      Object.defineProperty(Navigator.prototype, 'onLine', { configurable: true, get: () => !window.__offline });
+    });
+    await page.goto(appURL);
+    await expect(state(page)).toHaveAttribute('data-map-state', 'offline');
+    await expect(page.getByRole('region', { name: 'Building list' })).toBeAttached();
+    expect(styleRequests).toBe(0);
+    await page.evaluate(() => { window.__offline = false; window.dispatchEvent(new Event('online')); });
+    await ready(page);
+    expect(styleRequests).toBe(1);
+  });
+
+  test('leaving the tab mid-load cleans up: no map, no late errors', async ({ page, appURL }) => {
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route(STYLES, async route => { await held; try { await style(route); } catch { /* abandoned */ } });
+    await page.goto(appURL);
+    await page.getByRole('button', { name: 'Rooms', exact: true }).first().click();
+    await expect(page.locator('.maplibregl-map')).toHaveCount(0);
+    release();
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 500)));
+    await expect(page.locator('.maplibregl-map')).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  test('a theme change restyles the same map and keeps the camera', async ({ page, appURL }) => {
+    const themes = [];
+    await page.route(STYLES, route => { themes.push(new URL(route.request().url()).pathname); return style(route); });
+    await page.goto(appURL);
+    await ready(page);
+    await pill(page, 'CKB · 2').click(); // the camera glides to CKB
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 900)));
+    const where = () => pill(page, 'CKB · 2').evaluate(el => { const r = el.getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y)]; });
+    const before = await where();
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect.poll(() => themes.at(-1)).toBe('/styles/dark');
+    await ready(page);
+    expect(await page.locator('.maplibregl-map').count()).toBe(1);
+    expect(await where()).toEqual(before);
+  });
+
+  test('satellite view: public-domain imagery, its own credit, remembered on this device', async ({ page, appURL }) => {
+    await page.route(STYLES, style);
+    let imagery = 0;
+    await page.route('https://basemap.nationalmap.gov/**', route => { imagery++; return route.fulfill({ contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64') }); });
+    await page.goto(appURL);
+    await ready(page);
+    const modes = page.getByRole('group', { name: 'Map style' });
+    await modes.getByRole('button', { name: 'Satellite' }).click();
+    await expect(modes.getByRole('button', { name: 'Satellite' })).toHaveAttribute('aria-pressed', 'true');
+    await ready(page);
+    expect(imagery).toBeGreaterThan(0);
+    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('USGS');
+    await expect(page.locator('.maplibregl-ctrl-attrib')).not.toContainText('OpenFreeMap');
+    await expect(pill(page, 'CKB · 2')).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole('group', { name: 'Map style' }).getByRole('button', { name: 'Satellite' })).toHaveAttribute('aria-pressed', 'true');
+    await modes.getByRole('button', { name: 'Map' }).click();
+    await ready(page);
+    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('OpenFreeMap');
+  });
+
+  test('pills follow a filter change even while tiles are still loading', async ({ page, appURL }) => {
+    let hold = false, release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route(STYLES, vectorStyle(async route => { if (hold) await held; return emptyTile(route); }));
+    await page.goto(appURL);
+    await ready(page);
+    hold = true;
+    await page.locator('.maplibregl-ctrl-zoom-in').click(); // new tiles, held
+    await page.getByRole('group', { name: 'Free for' }).getByRole('button', { name: 'All day' }).click();
+    await expect(pill(page, 'CKB · 0')).toBeVisible();
+    release();
+  });
+});
+
+test.describe('campus map at 320px', () => {
+  test('pills are on screen and tappable; with the schedule and the map both failing, zoom and credits stay reachable', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.route(STYLES, style);
+    await page.goto(appURL);
+    await ready(page);
+    const target = pill(page, 'CKB · 2');
+    const box = await target.boundingBox();
+    expect(box.y).toBeGreaterThan(0);
+    expect(box.y + box.height).toBeLessThan(568);
+    await target.click(); // a real pointer tap
+    await expect(page.locator('section.building')).toContainText('2 open');
+
+    await page.route(STYLES, route => route.fulfill({ status: 403, body: 'Denied' }));
+    await page.route('**/api/rooms/all*', route => route.fulfill({ status: 503, json: { error: 'down' } }));
+    await page.goto(appURL + '?day=Monday&at=11:00');
+    await expect(state(page)).toHaveAttribute('data-map-state', 'base-error');
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 500)));
+    for (const selector of ['.maplibregl-ctrl-zoom-in', '.maplibregl-ctrl-zoom-out', '.maplibregl-ctrl-attrib a[href="/credits"]']) {
+      expect(await page.locator(selector).evaluate(el => {
+        const r = el.getBoundingClientRect();
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return el === top || el.contains(top);
+      }), selector).toBe(true);
+    }
+  });
+});
+
+test.describe('quick filters near midnight', () => {
+  test.use({ fixtureNow: '2026-10-06T03:59:20.000Z' }); // Monday 23:59 Eastern
+  test('All day at 11:59 PM is refused before anything is sent', async ({ page, appURL }) => {
+    await page.route(STYLES, style);
+    await page.goto(appURL);
+    await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+    await page.getByRole('group', { name: 'Free for' }).getByRole('button', { name: 'All day' }).click();
+    await expect(page.getByRole('alert')).toContainText('nothing left of the day');
+    await expect(page).not.toHaveURL(/until=/);
+    await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  });
+});
+
+test.describe('campus map details', () => {
+  test('a quick-filter error clears when the filters change another way', async ({ page, appURL }) => {
+    await page.route(STYLES, style);
+    await page.goto(appURL + '?day=Monday&at=23:30');
+    await page.getByRole('group', { name: 'Free for' }).getByRole('button', { name: '1h+' }).click();
+    await expect(page.getByRole('alert')).toContainText('Only 30 min');
+    await page.locator('#data-status .moment').click();
+    const sheet = page.getByRole('dialog', { name: 'Time and filters' });
+    await sheet.locator('#f-at').fill('20:00');
+    await sheet.getByRole('button', { name: 'Apply' }).click();
+    await expect(page).toHaveURL(/at=20(%3A|:)00/);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
+
+  test('the hourly counts open as text for keyboard and touch', async ({ page, appURL }) => {
+    await page.route(STYLES, style);
+    await page.goto(appURL);
+    await ready(page);
+    await pill(page, 'CKB · 2').click();
+    const counts = page.locator('section.building details.counts');
+    await expect(counts.locator('li').first()).toBeHidden();
+    await counts.locator('summary').focus();
+    await page.keyboard.press('Enter');
+    await expect(counts.locator('li')).toHaveCount(14);
+    await expect(counts.locator('li').first()).toContainText('8a');
+    await expect(counts.locator('li').first()).toContainText('of 2 in use');
+  });
+
+  test('the semester notices stay visible on the map bar', async ({ page, appURL }) => {
+    await page.route(STYLES, style);
+    await page.route('**/api/schedule-info*', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      await route.fulfill({ response, json: { ...json, status: 'stale', semester: 'Spring 2026', expected_semester: 'Fall 2026' } });
+    });
+    await page.goto(appURL);
+    await expect(page.locator('.map-wrap .notice.warn')).toContainText('This schedule is for Spring 2026');
+    await expect(page.locator('.map-wrap .notice.warn')).toBeVisible();
   });
 });
 
