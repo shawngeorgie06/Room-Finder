@@ -5,14 +5,14 @@
   // same instance, so the camera and the pills survive them. Status is honest:
   // a load attempt is ready only once its tiles have loaded without an error.
   import { onMount } from 'svelte';
-  import { loadMapLibre, fetchStyle, blankStyle, satelliteStyle, supportsWebGL, status, ATTRIBUTION } from '../lib/basemap.js';
+  import { loadMapLibre, fetchStyle, blankStyle, satelliteStyle, supportsWebGL, status, ATTRIBUTION, paletteFor } from '../lib/basemap.js';
   import { buildingPoint } from '../lib/geo.js';
   import { buildingBand, freeCount } from '../lib/status.js';
   import { announce } from '../lib/announce.js';
 
   // fit(): the room the floating bar and panel take now, as padding {top, right, bottom, left}.
   // obstacles(): screen rects of the floating UI over the map (bar, panel), where a pill cannot be tapped.
-  let { buildings = [], selected = '', mode = 'map', fit = () => ({}), obstacles = () => [], onselect = () => {}, onstatus = () => {} } = $props();
+  let { buildings = [], selected = '', mode = 'map', compact = false, fit = () => ({}), obstacles = () => [], onselect = () => {}, onstatus = () => {} } = $props();
   let container;
   let maplibre = null, map = null, markers = [], credits = null, creditsKind = '';
   /** Credits for what is drawn now: the vector map, the photos, or the plain ground. */
@@ -195,6 +195,7 @@
     // with some imagery drawn (one provider answered), keep it and say it is partial.
     attempt.tiles = 0;
     attempt.theme = dark() ? 'dark' : 'light';
+    attempt.palette = paletteFor(attempt.theme, compact); // phones get a lighter dark
     const watchdog = () => {
       if (!live() || (attempt.settled && !attempt.partial)) return;
       clearTimeout(attempt.timer);
@@ -205,7 +206,7 @@
       attempt.controller.abort();
       // Nothing drawn: whatever was showing (even the previous view's imagery)
       // gives way to the plain ground and its credits, pills in place.
-      if (live() && map) { attempt.cleanup?.(); map.setStyle(blankStyle(attempt.theme)); setCredits('blank'); }
+      if (live() && map) { attempt.cleanup?.(); map.setStyle(blankStyle(attempt.palette)); setCredits('blank'); }
     };
     attempt.timer = setTimeout(watchdog, timeoutMs());
     // Tests can fire the watchdog at a chosen moment instead of racing a timer.
@@ -229,11 +230,11 @@
     let style = null;
     if (mode === 'satellite') style = satelliteStyle(theme);
     else {
-      try { style = await fetchStyle(theme, attempt.controller.signal); }
+      try { style = await fetchStyle(theme, attempt.controller.signal, attempt.palette); }
       catch { /* a failed or timed-out style: the plain ground stays, the pills with it */ }
     }
     if (!live() || attempt.controller.signal.aborted) return;
-    if (!style) { map.setStyle(blankStyle(theme)); setCredits('blank'); attempt.cleanup?.(); settle(attempt.settled ? lastState : 'base-error'); return; }
+    if (!style) { map.setStyle(blankStyle(attempt.palette)); setCredits('blank'); attempt.cleanup?.(); settle(attempt.settled ? lastState : 'base-error'); return; }
     // Credits follow the view: the vector map's providers, or the imagery's own line.
     setCredits(mode === 'satellite' ? 'satellite' : 'map');
 
@@ -266,7 +267,7 @@
   function create(lib, theme) {
     try {
       map = new lib.Map({
-        container, style: blankStyle(theme), attributionControl: false, maxZoom: 19, minZoom: 12,
+        container, style: blankStyle(paletteFor(theme, compact)), attributionControl: false, maxZoom: 19, minZoom: 12,
         dragRotate: false, pitchWithRotate: false, touchPitch: false, center: [-74.1779, 40.7424], zoom: 15.5,
         fadeDuration: reduced() ? 0 : 300,
       });
@@ -335,6 +336,14 @@
   $effect(() => { mark(selected); });
   let shownMode = null; // the style on screen; set on first run, a later change restyles
   $effect(() => { const next = mode; if (shownMode !== null && next !== shownMode && map) load(); shownMode = next; });
+  // Phone or desktop decides the dark palette: crossing over (a window resized, a
+  // tablet turned) restyles the vector map in dark mode; satellite is the same either way.
+  let shownCompact = null;
+  $effect(() => {
+    const next = compact;
+    if (shownCompact !== null && next !== shownCompact && map && mode === 'map' && dark()) load();
+    shownCompact = next;
+  });
   export function retry() {
     // Nothing drawn at all: the map itself may be stuck (a tile worker that never
     // started stays dead for as long as its map lives), so start a new one where

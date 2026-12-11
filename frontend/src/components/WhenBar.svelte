@@ -98,5 +98,10 @@
   .compact .change { display: none; }
   .compact .line { padding: 0 10px 4px; font-size: 12px; }
   .compact .line.problem { font-size: 13px; padding: 6px 10px; }
+  @media (max-width: 899px) {
+    .compact .day, .compact .clock { font-size: 16px; }
+    .compact .tz { font-size: 13px; }
+    .compact .lead { font-size: 12px; }
+  }
   .compact ~ .notice { flex-basis: 100%; margin: 2px 0 0; padding: 8px 10px; font-size: 13px; }
 </style>

@@ -6,9 +6,10 @@
 //
 // OpenFreeMap: free, no API key, no registration (https://openfreemap.org).
 // Data © OpenMapTiles © OpenStreetMap contributors; credited in the map, with
-// the style licences on /credits. Satellite view is New Jersey's 2020
-// orthophotography (1 ft per pixel, NJ Office of GIS), sharp to rooftop level,
-// over USGS orthoimagery (public domain) for anything outside the state.
+// the style licences on /credits. Satellite view is Esri World Imagery: summer,
+// near-midday photography in natural colour, the kind Apple and Google Maps
+// show (soft shadows, sharp to rooftop level), over USGS orthoimagery (public
+// domain) wherever Esri has a gap. Shown as it is: no dimming or tint.
 
 export const STYLE_URL = { light: 'https://tiles.openfreemap.org/styles/positron', dark: 'https://tiles.openfreemap.org/styles/dark' };
 
@@ -27,6 +28,17 @@ export const ATTRIBUTION = {
 const TINTS = {
   light: { background: '#f1eee7', building: '#e3dfd5', water: '#cfdce4', park: '#dfe6d3', landuse_park: '#dfe6d3', landuse_residential: '#ece8e0' },
   dark: { background: '#16171a', building: '#24262b', water: '#18222b', park: '#1a231c', landuse_park: '#1a231c', landuse_residential: '#1a1b1f' },
+  // Phones in dark mode: a small map, held at arm's length outdoors, needs more
+  // than near-black. Charcoal ground, streets a step lighter, blue water and
+  // green parks, so the campus reads at a glance (the desktop keeps 'dark').
+  'dark-phone': {
+    background: '#2a2c31', landuse_residential: '#2d2f34', building: '#3a3d44',
+    water: '#1f3447', waterway: '#1f3447', park: '#26382d', landuse_park: '#26382d', landcover_wood: '#26382d',
+    road_area_pier: '#2a2c31', road_pier: '#2a2c31', highway_path: '#3d4047', highway_minor: '#45484f',
+    highway_major_casing: '#2f3237', highway_major_inner: '#575b64', highway_major_subtle: '#575b64',
+    highway_motorway_casing: '#2f3237', highway_motorway_inner: '#666b75', highway_motorway_subtle: '#666b75',
+    railway: '#44464c', railway_transit: '#44464c', railway_minor: '#44464c',
+  },
 };
 
 let lib = null;
@@ -57,8 +69,8 @@ export function loadMapLibre() {
  * The style without text: no symbol layers, no sprite or glyphs to fetch,
  * pattern fills (which need the sprite) made solid, credits moved to the control.
  */
-export function quietStyle(style, theme = 'light') {
-  const tint = TINTS[theme] || TINTS.light;
+export function quietStyle(style, palette = 'light') {
+  const tint = TINTS[palette] || TINTS.light;
   const layers = (style.layers || []).filter(layer => layer.type !== 'symbol').map(layer => {
     let paint = layer.paint || {};
     if ('fill-pattern' in paint) {
@@ -66,7 +78,7 @@ export function quietStyle(style, theme = 'light') {
       paint = { ...rest, 'fill-color': tint.park, 'fill-opacity': rest['fill-opacity'] ?? 0.6 };
     }
     const colour = tint[layer.id];
-    const key = layer.type === 'background' ? 'background-color' : layer.type === 'fill' ? 'fill-color' : null;
+    const key = { background: 'background-color', fill: 'fill-color', line: 'line-color' }[layer.type] || null;
     if (colour && key) paint = { ...paint, [key]: colour };
     return paint === layer.paint ? layer : { ...layer, paint };
   });
@@ -75,40 +87,37 @@ export function quietStyle(style, theme = 'light') {
   return { ...rest, sources, layers };
 }
 
-export const NJ_TILES = 'https://maps.nj.gov/arcgis/rest/services/Basemap/Orthos_Natural_2020_NJ_WM/MapServer/tile/{z}/{y}/{x}';
+export const ESRI_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
 export const USGS_TILES = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}';
-const NJ_CREDIT = '<a href="https://njgin.nj.gov/" target="_blank" rel="noopener">Imagery: NJ Office of GIS, 2020</a>';
+const ESRI_CREDIT = '<a href="https://www.esri.com/" target="_blank" rel="noopener">Powered by Esri</a> | Esri, Maxar, Earthstar Geographics';
 const USGS_CREDIT = '<a href="https://www.usgs.gov/programs/national-geospatial-program/national-map" target="_blank" rel="noopener">USDA, USGS The National Map</a>';
-// Of the photo layers, the imagery that counts for "ready": the state's.
-export const SATELLITE_PRIMARY = 'nj';
-
-/** Aerial photography under the pills, a touch dimmed in dark mode. */
-export const satelliteStyle = theme => {
-  const paint = theme === 'dark' ? { 'raster-brightness-max': 0.78, 'raster-saturation': -0.1 } : { 'raster-contrast': 0.05 };
-  return {
-    version: 8,
-    sources: {
-      // USGS first: it needs few tiles (to zoom 16), so it is asked first and
-      // never waits behind the state's many.
-      usgs: { type: 'raster', tiles: [USGS_TILES], tileSize: 256, maxzoom: 16, attribution: USGS_CREDIT },
-      // NJ's 2020 orthophotos: 1 ft pixels, cached in Web Mercator to zoom 20.
-      nj: { type: 'raster', tiles: [NJ_TILES], tileSize: 256, minzoom: 8, maxzoom: 20, bounds: [-75.6, 38.9, -73.88, 41.36], attribution: NJ_CREDIT },
-    },
-    layers: [
-      { id: 'background', type: 'background', paint: { 'background-color': theme === 'dark' ? '#101113' : '#d9d6cf' } },
-      { id: 'usgs', type: 'raster', source: 'usgs', paint },
-      { id: 'nj', type: 'raster', source: 'nj', paint: { ...paint, 'raster-fade-duration': 200 } },
-    ],
-  };
-};
+/** Aerial photography under the pills, exactly as photographed, in both themes. */
+export const satelliteStyle = theme => ({
+  version: 8,
+  sources: {
+    // USGS first: it needs few tiles (to zoom 16), so it is asked first and
+    // never waits behind Esri's many.
+    usgs: { type: 'raster', tiles: [USGS_TILES], tileSize: 256, maxzoom: 16, attribution: USGS_CREDIT },
+    // Esri World Imagery: sub-metre photography, cached to zoom 19 over campus.
+    esri: { type: 'raster', tiles: [ESRI_TILES], tileSize: 256, maxzoom: 19, attribution: ESRI_CREDIT },
+  },
+  layers: [
+    { id: 'background', type: 'background', paint: { 'background-color': theme === 'dark' ? '#101113' : '#d9d6cf' } },
+    { id: 'usgs', type: 'raster', source: 'usgs' },
+    { id: 'esri', type: 'raster', source: 'esri', paint: { 'raster-fade-duration': 200 } },
+  ],
+});
 
 /** Used when the real style cannot load: a plain ground, so the pills still sit in place. */
-export const blankStyle = theme => ({ version: 8, sources: {}, layers: [{ id: 'background', type: 'background', paint: { 'background-color': TINTS[theme]?.background || TINTS.light.background } }] });
+export const blankStyle = palette => ({ version: 8, sources: {}, layers: [{ id: 'background', type: 'background', paint: { 'background-color': TINTS[palette]?.background || TINTS.light.background } }] });
 
-export async function fetchStyle(theme, signal) {
+/** The tint set for a theme: phones in dark mode get the lighter dark. */
+export const paletteFor = (theme, compact) => (theme === 'dark' && compact ? 'dark-phone' : theme);
+
+export async function fetchStyle(theme, signal, palette = theme) {
   const response = await fetch(STYLE_URL[theme] || STYLE_URL.light, { signal, credentials: 'omit' });
   if (!response.ok) throw new Error(`Map style returned ${response.status}`);
-  return quietStyle(await response.json(), theme);
+  return quietStyle(await response.json(), palette);
 }
 
 export function supportsWebGL() {

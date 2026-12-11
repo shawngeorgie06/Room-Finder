@@ -438,12 +438,12 @@ test.describe('campus map loading', () => {
     expect(await where()).toEqual(before);
   });
 
-  test('satellite view: New Jersey 1 ft imagery over USGS, its own credits, remembered on this device', async ({ page, appURL }) => {
+  test('satellite view: Esri World Imagery over USGS, its own credits, remembered on this device', async ({ page, appURL }) => {
     await page.route(STYLES, style);
     const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
     let imagery = 0, state = 0;
-    // New Jersey's 1 ft photos for the campus, USGS underneath for elsewhere.
-    await page.route('https://maps.nj.gov/**', route => { state++; return route.fulfill({ contentType: 'image/png', body: PIXEL }); });
+    // Esri's photos for the campus, USGS underneath for any gap.
+    await page.route('https://server.arcgisonline.com/**', route => { state++; return route.fulfill({ contentType: 'image/png', body: PIXEL }); });
     await page.route('https://basemap.nationalmap.gov/**', route => { imagery++; return route.fulfill({ contentType: 'image/png', body: PIXEL }); });
     await page.goto(appURL);
     await ready(page);
@@ -453,7 +453,7 @@ test.describe('campus map loading', () => {
     await ready(page);
     expect(state).toBeGreaterThan(0);
     expect(imagery).toBeGreaterThan(0);
-    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('NJ Office of GIS');
+    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('Esri, Maxar');
     await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('USGS');
     await expect(page.locator('.maplibregl-ctrl-attrib')).not.toContainText('OpenFreeMap');
     await expect(pill(page, 'CKB · 2')).toBeVisible();
@@ -502,7 +502,7 @@ test.describe('campus map loading', () => {
     await page.addInitScript(() => { window.__rfMapTimeoutMs = 1500; try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
     let stall = true;
     const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
-    for (const host of ['https://maps.nj.gov/**', 'https://basemap.nationalmap.gov/**']) {
+    for (const host of ['https://server.arcgisonline.com/**', 'https://basemap.nationalmap.gov/**']) {
       await page.route(host, async route => { if (stall) return; return route.fulfill({ contentType: 'image/png', body: PIXEL }); });
     }
     await page.goto(appURL);
@@ -515,13 +515,13 @@ test.describe('campus map loading', () => {
     await ready(page);
   });
 
-  for (const stalled of ['https://maps.nj.gov/**', 'https://basemap.nationalmap.gov/**']) {
+  for (const stalled of ['https://server.arcgisonline.com/**', 'https://basemap.nationalmap.gov/**']) {
     test(`satellite with one provider stalled (${new URL(stalled.replace('/**', '/')).host}) keeps the imagery that did load and says it is partial`, async ({ page, appURL }) => {
       // The watchdog is fired by the test once a tile has drawn, not raced against a loaded machine.
       await page.addInitScript(() => { window.__rfMapTestHooks = true; window.__rfMapTimeoutMs = 600000; try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
       const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
       let served = 0;
-      for (const host of ['https://maps.nj.gov/**', 'https://basemap.nationalmap.gov/**']) {
+      for (const host of ['https://server.arcgisonline.com/**', 'https://basemap.nationalmap.gov/**']) {
         await page.route(host, async route => {
           if (host === stalled) return; // never answers
           served++;
@@ -534,7 +534,7 @@ test.describe('campus map loading', () => {
       await expect(state(page)).toHaveAttribute('data-map-state', 'partial');
       expect(served).toBeGreaterThan(0);
       // The working layer is still on the map, not swapped for the plain ground.
-      expect(await page.locator('.maplibregl-ctrl-attrib').innerText()).toMatch(/NJ Office of GIS|USGS/);
+      expect(await page.locator('.maplibregl-ctrl-attrib').innerText()).toMatch(/Esri, Maxar|USGS/);
       await expect(pill(page, 'CKB · 2')).toBeVisible();
       await expect(state(page).getByRole('button', { name: 'Retry map' })).toBeVisible();
     });
@@ -546,7 +546,7 @@ test.describe('campus map loading', () => {
     const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
     let release, usgs = 0;
     const held = new Promise(resolve => { release = resolve; });
-    await page.route('https://maps.nj.gov/**', async route => { await held; try { await route.fulfill({ contentType: 'image/png', body: PIXEL }); } catch { /* abandoned */ } });
+    await page.route('https://server.arcgisonline.com/**', async route => { await held; try { await route.fulfill({ contentType: 'image/png', body: PIXEL }); } catch { /* abandoned */ } });
     await page.route('https://basemap.nationalmap.gov/**', route => { usgs++; return route.fulfill({ contentType: 'image/png', body: PIXEL }); });
     await page.goto(appURL);
     await expect.poll(() => usgs).toBeGreaterThan(0);
@@ -567,10 +567,10 @@ test.describe('campus map loading', () => {
     await page.route(STYLES, () => {}); // the vector style never answers
     await page.goto(appURL);
     await ready(page);
-    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('NJ Office of GIS');
+    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('Esri, Maxar');
     await page.getByRole('group', { name: 'Map style' }).getByRole('button', { name: 'Map', exact: true }).click();
     await expect(state(page)).toHaveAttribute('data-map-state', 'timeout');
-    await expect(page.locator('.maplibregl-ctrl-attrib')).not.toContainText('NJ Office of GIS');
+    await expect(page.locator('.maplibregl-ctrl-attrib')).not.toContainText('Esri, Maxar');
     await expect(page.locator('.maplibregl-ctrl-attrib')).not.toContainText('USGS');
     await expect(pill(page, 'CKB · 2')).toBeVisible();
   });
@@ -581,7 +581,7 @@ test.describe('campus map loading', () => {
     const held = new Promise(resolve => { release = resolve; });
     await page.route(/\/assets\/maplibre-[\w-]{8}\.js$/, async route => { await held; await route.fallback(); });
     let imagery = 0;
-    await page.route('https://maps.nj.gov/**', route => { imagery++; return route.abort(); });
+    await page.route('https://server.arcgisonline.com/**', route => { imagery++; return route.abort(); });
     await page.route('https://basemap.nationalmap.gov/**', route => { imagery++; return route.abort(); });
     await page.goto(appURL);
     await expect(page.locator('.map-wrap')).toHaveAttribute('data-map-status', 'timeout');
@@ -616,7 +616,7 @@ const reachable = page => page.locator('.map-label').evaluateAll(els => els.filt
 const strayStops = page => page.locator('.map-label').evaluateAll(els => els.filter(el => el.tabIndex >= 0 && getComputedStyle(el).visibility === 'hidden').map(el => el.dataset.code));
 const satelliteRoutes = async page => {
   const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
-  for (const host of ['https://maps.nj.gov/**', 'https://basemap.nationalmap.gov/**']) await page.route(host, route => route.fulfill({ contentType: 'image/png', body: PIXEL }));
+  for (const host of ['https://server.arcgisonline.com/**', 'https://basemap.nationalmap.gov/**']) await page.route(host, route => route.fulfill({ contentType: 'image/png', body: PIXEL }));
 };
 
 test.describe('campus map return trip', () => {

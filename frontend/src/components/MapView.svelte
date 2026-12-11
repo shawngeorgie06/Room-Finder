@@ -84,7 +84,7 @@
     // (a phone on its side) that 140 would reach up under the bar.
     // Never under 120 (handle, heading and a row): on a short screen with long
     // notices the bar gives way instead, scrolling within what is left.
-    sheetH = Math.round(Math.max(Math.min(120, H * 0.6), Math.min(140, H - used - 8), Math.min(H * 0.52, H - used - 96)));
+    sheetH = Math.round(Math.max(Math.min(120, H * 0.6), Math.min(140, H - used - 8), Math.min(H * 0.44, H - used - 96))); // 44%: the map keeps the larger share
     // Too little map left for the zoom buttons: they (and the credits) wait for the
     // sheet to fold, rather than sit under the bar.
     cramped = H - used - sheetH < 80; // normally 96 are kept clear
@@ -231,7 +231,7 @@
 <h1 class="sr-only">Campus</h1>
 <div class="map-wrap" class:collapsed class:stacked class:tight class:cramped class:satellite={mode === 'satellite'} data-map-status={status.state} bind:this={wrap}
   style="{sheetH ? `--sheet-h:${sheetH}px;` : ''}{stackTop ? `--stack-top:${stackTop}px;` : ''}">
-  <CampusMap bind:this={map} buildings={app.buildings} selected={code} {mode} {fit} {obstacles} onselect={(b, button) => choose(b, button)} onstatus={s => (status = s)} />
+  <CampusMap bind:this={map} buildings={app.buildings} selected={code} {mode} compact={!isWide} {fit} {obstacles} onselect={(b, button) => choose(b, button)} onstatus={s => (status = s)} />
 
   <div class="float top" bind:this={topFloat}>
     <div class="bar card">
@@ -423,14 +423,13 @@
   .collapsed .panel > section { visibility: hidden; }
   .panel > section { display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-  /* Short phones: one scroll for the whole sheet, the handle row pinned on top. */
-  .tight .panel { overflow-y: auto; overscroll-behavior: contain; scroll-padding-top: 40px; }
-  .tight .panel > section { flex: none; min-height: auto; }
-  .tight .panel .scroll { flex: none; overflow: visible; }
-  .tight .sheet-top { position: sticky; top: 0; z-index: 1; background: var(--surface); padding-bottom: 4px; }
+  /* Short sheets: header, controls and list scroll as one. */
+  /* The section scrolls, not the panel: a scrolling panel over the map's canvas
+     left part of the map undrawn in Chrome. The handle row stays above it. */
+  .tight .panel > section { overflow-y: auto; overscroll-behavior: contain; }
+  .tight .panel .scroll { flex: none; min-height: auto; overflow: visible; }
   .tight .b-foot { position: sticky; bottom: 0; z-index: 1; background: var(--surface); }
-  .tight .panel:has(> .building) { scroll-padding-bottom: 72px; }
-  .collapsed.tight .panel { overflow: hidden; }
+  .tight .panel > .building { scroll-padding-bottom: 72px; }
 
   .l-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 2px 16px 8px; }
   .l-head h2 { font-size: 19px; font-weight: 800; letter-spacing: -0.02em; }
@@ -498,6 +497,21 @@
   .cta { width: 100%; min-height: 42px; border-radius: 10px; background: var(--cta); border-color: var(--cta); color: var(--on-cta); font-size: 14px; }
 
   @media (max-width: 899px) {
+    /* Phones: text sized for reading at arm's length. */
+    .l-head h2, .b-ident h2 { font-size: 21px; }
+    .totals { font-size: 14px; }
+    .b-row { min-height: 64px; gap: 14px; }
+    .code { font-size: 15px; }
+    .name { font-size: 16px; }
+    .n { font-size: 18px; }
+    .of { font-size: 13px; }
+    .f-title { font-size: 16px; }
+    .f-sub { font-size: 13px; }
+    .check { font-size: 15px; }
+    .num-room { font-size: 16px; }
+    .meta, .until { font-size: 14px; }
+    .spans button { font-size: 14px; min-height: 36px; }
+    .modes.inline button { min-height: 32px; padding: 0 10px; font-size: 13px; }
     /* The bar stops above the sheet; long notices on a short screen scroll in it. */
     .top { max-height: calc(100% - var(--sheet-h, 52%) - 20px); overflow-y: auto; overscroll-behavior: contain; }
     .collapsed .top { max-height: calc(100% - 136px); } /* clear of the zoom buttons above the folded sheet */
