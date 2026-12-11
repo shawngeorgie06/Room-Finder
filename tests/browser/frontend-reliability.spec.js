@@ -86,7 +86,7 @@ test('refresh updates the list, building tiles, open room and search without dro
   await reconnect(page);
   await expect.poll(() => countOf(calls, '/api/rooms/all')).toBe(2);
   await expect(row).toBeFocused();
-  await page.getByRole('button', { name: 'Buildings', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Campus', exact: true }).first().click();
   await page.getByRole('button', { name: /^CKB Hall/ }).click();
   await buildingPanel(page).getByRole('button', { name: /^Room 217/ }).click();
   await expect(roomSheet(page).locator('#room-status')).toContainText('Free until 2:30');
@@ -107,7 +107,7 @@ test('refresh updates the list, building tiles, open room and search without dro
   occupied = false;
   await reconnect(page);
   await expect(list(page)).toContainText('Free until 2:30');
-  await page.getByRole('button', { name: 'Buildings', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Campus', exact: true }).first().click();
   await page.getByRole('button', { name: /^Find a free room/ }).click();
   await expect(finder(page)).toContainText('217');
   occupied = true;
@@ -288,7 +288,7 @@ test('imported identifiers and text stay literal in every renderer', async ({ pa
   await expect(page.getByRole('listbox', { name: 'Search suggestions' })).toContainText(room);
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Free', exact: true }).click();
-  await page.getByRole('button', { name: 'Buildings', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Campus', exact: true }).first().click();
   await page.getByLabel('Hide full').uncheck();
   await expect(page.locator('#buildings-list')).toContainText(building);
   await page.getByRole('button', { name: 'Rooms', exact: true }).first().click();
@@ -394,7 +394,7 @@ test('an ended live window is terminal without a retry loop, and clearing it rec
   await page.clock.fastForward(120001);
   await page.waitForTimeout(100);
   expect(calls.length).toBe(count);
-  await page.getByRole('button', { name: 'Buildings', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Campus', exact: true }).first().click();
   await page.getByRole('button', { name: /Find a free room/ }).click();
   await finder(page).getByRole('button', { name: 'Clear' }).click();
   await expect(status(page)).toHaveAttribute('data-state', 'success');
@@ -453,7 +453,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await page.getByRole('button', { name: 'Saved', exact: true }).click();
     await expect(list(page)).toContainText('In use until 2:00');
     await expect(list(page)).toContainText('Not in this schedule');
-    await page.getByRole('button', { name: 'Buildings', exact: true }).first().click();
+    await page.getByRole('button', { name: 'Campus', exact: true }).first().click();
     await page.getByRole('button', { name: /Find a free room/ }).click();
     await expect(finder(page).getByLabel('Free until (Eastern)')).toHaveValue('15:00');
     await expect(finder(page)).toContainText('G-08');
@@ -469,7 +469,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await expect(whenBar(page)).toContainText('until 3:00 PM');
     await page.screenshot({ animations: 'disabled', path: testInfo.outputPath(`detail-${viewport.width}.png`) });
     await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: 'Buildings', exact: true }).first().click();
+    await page.getByRole('button', { name: 'Campus', exact: true }).first().click();
     await page.getByRole('button', { name: /^Central King Building/ }).click();
     await expect(buildingPanel(page)).toContainText('217');
     await expect(status(page)).toHaveAttribute('data-state', 'success');
@@ -780,15 +780,18 @@ test.describe('building counts follow the selected window', () => {
     await page.goto(appURL + '?view=map&day=Monday&at=11:00&until=16:00');
     await expect(status(page)).toHaveAttribute('data-state', 'success');
     await expect(whenBar(page)).toContainText('until 4:00 PM');
-    const row = page.locator('.side .row', { hasText: 'CKB' });
-    await expect(row).toContainText('0 of 1 free');
+    await page.getByLabel('Hide full').uncheck(); // CKB has no room free for the whole window
+    const row = page.getByRole('region', { name: 'Building list' }).getByRole('button', { name: /^Central King Building/ });
+    await expect(row).toHaveAccessibleName(/0 of 1 rooms free/);
+    await expect(page.locator('.map-label[data-code="CKB"]')).toHaveText('CKB · 0');
     await page.goto(appURL + '?day=Monday&at=11:00&until=16:00');
     await expect(status(page)).toHaveAttribute('data-state', 'success');
     await expect(page.locator('#buildings-list')).toContainText('No building has a free room');
     // Without a window, the moment's count is unchanged.
     await page.goto(appURL + '?view=map&day=Monday&at=11:00');
     await expect(status(page)).toHaveAttribute('data-state', 'success');
-    await expect(page.locator('.side .row', { hasText: 'CKB' })).toContainText('1 of 1 free');
+    await expect(page.getByRole('region', { name: 'Building list' }).getByRole('button', { name: /^Central King Building/ })).toHaveAccessibleName(/1 of 1 rooms free/);
+    await expect(page.locator('.map-label[data-code="CKB"]')).toHaveText('CKB · 1');
   });
 });
 

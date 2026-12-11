@@ -3,6 +3,10 @@
 @font-face {
   font-family: "Overpass"; font-style: normal; font-display: swap; font-weight: 100 900;
   src: url("./fonts/overpass-latin-wght-normal.woff2") format("woff2");
+  /* Latin, minus U+00B7: Overpass gives the middle dot zero width, so "CKB · 9"
+     would print the dot on top of the next letter. The system font draws it. */
+  unicode-range: U+0000-00B6, U+00B8-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 @font-face {
   font-family: "Overpass Mono"; font-style: normal; font-display: swap; font-weight: 400;
@@ -28,6 +32,8 @@
   --brand: #d0202f;
   --brand-soft: #fbe4e3;
   --on-brand: #ffffff;
+  --cta: #1f4f8f;
+  --on-cta: #ffffff;
   --accent: #17181c;
   --accent-text: #1f4f8f;
   --accent-soft: #e4ebf5;
@@ -68,6 +74,8 @@
     --brand: #ff5a5f;
     --brand-soft: #3a1a1c;
     --on-brand: #111214;
+    --cta: #93b8ee;
+    --on-cta: #0d1626;
     --accent: #efece4;
     --accent-text: #93b8ee;
     --accent-soft: #1d2a3f;
@@ -207,21 +215,38 @@ button.row:active, a.row:active { background: var(--line); }
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
 
-/* Leaflet, themed lightly; tiles stay OSM standard. */
-/* Doubled class: leaflet.css loads later and would otherwise win. */
-.leaflet-container.leaflet-container { font: 13px var(--font); background: var(--surface-2); }
+/* MapLibre controls, matched to the floating cards. Doubled classes beat
+   maplibre-gl.css (added with the map chunk) whatever the order. */
+.maplibregl-map.maplibregl-map { font: 12px var(--font); }
+/* Controls and credits stay above the building pills. */
+.maplibregl-ctrl-bottom-left.maplibregl-ctrl-bottom-left, .maplibregl-ctrl-bottom-right.maplibregl-ctrl-bottom-right { z-index: 10; }
+.maplibregl-ctrl-group.maplibregl-ctrl-group { border-radius: 10px; overflow: hidden; background: var(--surface); box-shadow: var(--shadow); }
+.maplibregl-ctrl-group.maplibregl-ctrl-group button { width: 36px; height: 36px; }
+.maplibregl-ctrl-group.maplibregl-ctrl-group button + button { border-top: 1px solid var(--line); }
+.maplibregl-ctrl-group.maplibregl-ctrl-group button:hover { background-color: var(--surface-2); }
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib { background: color-mix(in srgb, var(--surface) 86%, transparent); color: var(--text-2); border-radius: 6px 0 0 0; }
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib a { color: var(--text-2); white-space: nowrap; }
 @media (prefers-color-scheme: dark) {
-  .leaflet-tile-pane { filter: brightness(0.72) contrast(1.15) saturate(0.6) invert(0.9) hue-rotate(180deg); }
-  .leaflet-control-attribution { background: rgb(28 28 27 / 0.85) !important; color: var(--text-2); }
-  .leaflet-control-attribution a { color: var(--accent-text); }
-  .leaflet-bar a { background: var(--surface); color: var(--text); border-color: var(--line); }
+  .maplibregl-ctrl-group.maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
 }
-.map-label {
-  display: inline-block; transform: translate(-50%, -100%); margin-top: -12px; padding: 2px 6px; border-radius: 6px;
-  background: var(--surface); color: var(--text); font-size: 12px; font-weight: 600; white-space: nowrap;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25); pointer-events: none;
+/* Building pills: native buttons, the only text on the map. MapLibre owns the
+   button's transform (its position), so the look and all motion live on .face. */
+.map-label { display: inline-block; padding: 0; border: 0; background: none; border-radius: 999px; cursor: pointer; }
+.map-label .face {
+  display: inline-block; padding: 6px 11px 5px; border-radius: 999px;
+  background: var(--surface); color: var(--text); font: 700 13px/1.2 var(--font); white-space: nowrap;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.14), 0 4px 14px rgb(0 0 0 / 0.12);
+  transition: background-color 0.15s, color 0.15s, transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.18s;
+  animation: pill-in 0.32s cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
-/* Where CampusMap's declutter() put the label relative to its dot. */
-.map-label[data-place='below'] { transform: translate(-50%, 0); margin-top: 12px; }
-.map-label[data-place='right'] { transform: translate(0, -50%); margin-top: 0; margin-left: 14px; }
-.map-label[data-place='left'] { transform: translate(-100%, -50%); margin-top: 0; margin-left: -14px; }
+.map-label:active .face { transform: scale(0.96); }
+.map-label[aria-pressed='true'] .face { transform: scale(1.08); box-shadow: 0 2px 4px rgb(0 0 0 / 0.2), 0 8px 22px rgb(0 0 0 / 0.22); }
+.map-label .face.bump { animation: pill-bump 0.45s ease-out; }
+@keyframes pill-in { from { opacity: 0; transform: translateY(6px) scale(0.85); } }
+@keyframes pill-bump { 40% { transform: scale(1.14); } }
+.map-label[data-band='busy'] .face { color: var(--text-2); }
+.map-label:hover .face { background: var(--surface-2); }
+.map-label[aria-pressed='true'] .face { background: var(--ink); color: var(--on-ink); }
+@media (prefers-color-scheme: dark) { .map-label[aria-pressed='true'] .face { background: var(--text); color: var(--bg); } }
+.map-label:focus-visible { outline: none; }
+.map-label:focus-visible .face { outline: 2px solid var(--text); outline-offset: 2px; }

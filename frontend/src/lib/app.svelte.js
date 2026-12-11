@@ -27,6 +27,11 @@ class App {
   pins = $state.raw(readPins());
   room = $state.raw(initial.room);
   building = $state('');
+  /** The building picked on the map: its card shows, the panel does not open. */
+  mapBuilding = $state('');
+  /** A quick filter that could not be applied, and the query it belongs to (it shows only there). */
+  spanError = $state('');
+  spanErrorFor = $state('');
   filtersOpen = $state(false);
   finderOpen = $state(false);
   searchOpen = $state(false);
@@ -67,7 +72,7 @@ export function contextParts(snapshot = app.shown, query = app.query) {
   const lead = preview ? 'Planning for' : stale ? 'Last known' : 'Now';
   const q = snapshot?.query || query;
   const window = q.until ? `until ${clockFromHHMM(q.until)}` : q.for ? `for ${duration(q.for)} or more` : '';
-  return { lead, day, time: clockFromHHMM(at), window, preview, offline: !!stale };
+  return { lead, day, time: clockFromHHMM(at), time24: at, window, preview, offline: !!stale };
 }
 
 export function contextSentence(snapshot, query) {
@@ -80,6 +85,7 @@ export const buildingName = code => app.names.get(code) || '';
 
 // ── Actions ──────────────────────────────────────────────────────────────
 export function setView(view) {
+  if (view !== 'dashboard' && app.mapBuilding) clearMapBuilding();
   app.view = view;
   if (view === 'rooms' && app.searchOpen) app.searchOpen = false;
 }
@@ -109,13 +115,90 @@ export function closeRoom() {
 
 export function openBuilding(code) {
   app.building = code;
-  store.setTarget({ building: code });
+  // Opening the panel is an opening even when the map's card already targets
+  // this building (invariant 9): its rows and week are asked for again.
+  store.setTarget({ building: code }, { reopen: ['building'] });
 }
 
 export function closeBuilding() {
   app.building = '';
-  store.setTarget({ building: '' });
+  // Back on the map, the card's building stays the target (its heatmap and counts).
+  store.setTarget({ building: app.view === 'dashboard' ? app.mapBuilding : '' });
 }
+
+/** Pick a building on the map: the store targets it (heatmap included), no panel opens. */
+export function selectMapBuilding(code) {
+  app.mapBuilding = code;
+  store.setTarget({ building: code });
+}
+
+export function clearMapBuilding() {
+  app.mapBuilding = '';
+  if (!app.building) store.setTarget({ building: '' });
+}
+
+/** The map's quick filters: free from the start time, for 30 or 60 minutes, or until 11:59 PM. */
+export const SPANS = [
+  { id: 'now', label: 'Now' },
+  { id: '30', label: '30m+' },
+  { id: '60', label: '1h+' },
+  { id: 'day', label: 'All day' },
+];
+export function currentSpan(query = app.query) {
+  if (query.until === '23:59') return 'day';
+  if (query.until) return '';
+  if (query.for === 30) return '30';
+  if (query.for === 60) return '60';
+  return query.for ? '' : 'now';
+}
+// A quick filter the server then rejects (a live window that ended at the
+// clock boundary) is undone: the filter that was showing comes back.
+let pendingSpan = null;
+
+function spanFail(message, query = app.query) {
+  app.spanError = message;
+  app.spanErrorFor = queryKey(query);
+  return message;
+}
+
+export function setSpan(id) {
+  const prev = app.query;
+  const base = { ...prev, until: '', for: 0 };
+  if (id === '30') base.for = 30;
+  if (id === '60') base.for = 60;
+  if (id === 'day') base.until = '23:59';
+  // The start is the planned time, or the campus clock (server-corrected) when live.
+  const startAt = base.at || R.campusTime(new Date(Date.now() + (app.data.offset ?? 0))).at;
+  const start = toMinutes(startAt);
+  if (start !== null && base.for && start + base.for > 24 * 60) {
+    return spanFail(`Only ${duration(24 * 60 - start)} are left in the day after ${clockFromHHMM(startAt)}. Pick a shorter time or an earlier start.`);
+  }
+  if (start !== null && base.until && toMinutes(base.until) <= start) {
+    return spanFail(`It's already ${clockFromHHMM(startAt)}, so there's nothing left of the day to filter by.`);
+  }
+  const key = queryKey(normalizeQuery(base));
+  app.spanError = '';
+  if (key === queryKey(prev)) return ''; // the filter already on screen: nothing to send
+  // Undoing a rejection goes back to the last answer the server confirmed.
+  const confirmed = store.state.confirmed?.query ?? prev;
+  const error = applyQuery(base);
+  if (error) return spanFail(error);
+  pendingSpan = { prev: confirmed, key };
+  return '';
+}
+
+store.subscribe(state => {
+  if (!pendingSpan || state.busy) return;
+  const span = pendingSpan;
+  pendingSpan = null;
+  if (TERMINAL.has(state.phase) && queryKey(state.target.query) === span.key) {
+    queueMicrotask(() => { // outside the store's own notification
+      if (queryKey(store.state.target.query) !== span.key) return; // a newer choice since
+      store.restore(span.prev, span.key);
+      spanFail('That filter has run out for today, so the previous one is back.', span.prev);
+    });
+  }
+});
 
 export function isPinned(building, room) {
   return app.pins.includes(pinKey(building, room));
@@ -167,7 +250,20 @@ store.subscribe(state => {
 });
 
 // ── Start-up ─────────────────────────────────────────────────────────────
+/** Back and Forward within the page (e.g. after the skip link's #content): the URL wins. */
+function applyURL() {
+  const next = readURL(location.search);
+  app.view = next.view;
+  app.freeAllDay = next.freeAllDay;
+  app.saved = next.saved;
+  app.soon = next.soon;
+  app.room = next.room;
+  if (next.view !== 'dashboard') app.mapBuilding = '';
+  store.setTarget({ query: next.query, room: next.room, building: app.building || app.mapBuilding || '' });
+}
+
 export function start() {
+  window.addEventListener('popstate', applyURL);
   $effect.root(() => {
     $effect(() => {
       const url = writeURL({ view: app.view, query: app.query, freeAllDay: app.freeAllDay, saved: app.saved, soon: app.soon, room: app.room });

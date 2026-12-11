@@ -324,9 +324,11 @@ test('the precached shell, built assets and map scripts all load offline', async
   }, { name: currentCache, paths: precache })).toBe(true);
   await context.setOffline(true);
   await page.goto(appURL + '?view=map');
-  await expect(page.getByRole('heading', { name: 'Campus map' })).toBeAttached();
+  await expect(page.getByRole('heading', { name: 'Campus' })).toBeAttached();
   await expect(page.locator('#data-status, .map-wrap').first()).toBeAttached();
-  expect(await page.evaluate(() => typeof window.L === 'object' && typeof window.RoomFinderMap === 'object')).toBe(true);
+  // The map says it is offline (its tiles are third-party and never cached); the list stays.
+  await expect(page.locator('[data-map-state]')).toHaveAttribute('data-map-state', 'offline');
+  await expect(page.getByRole('region', { name: 'Building list' })).toBeAttached();
 });
 
 function vmPrecache() {

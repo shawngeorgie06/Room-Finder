@@ -56,15 +56,17 @@ def test_repository_cache_fingerprint_is_current():
     checked(ROOT, '--check')
 
 
-def test_precache_includes_the_built_entry_map_adapter_and_room_building_query():
+def test_precache_includes_the_built_entry_map_chunks_and_room_building_query():
     source = (ROOT / 'static/sw.js').read_text()
     precache = re.search(r'const PRECACHE\s*=\s*\[([\s\S]*?)\];', source).group(1)
     entry = json.loads((ROOT / 'static/app/manifest.json').read_text())['src/main.js']
     for path in [entry['file'], *entry['css']]:
         assert f"'/static/app/{path}'" in precache
-    assert "'/static/map.js'" in precache
-    # Leaflet loads lazily, so the offline map needs it precached too.
-    assert "'/static/vendor/leaflet/leaflet.js'" in precache
+    # The map bundle is lazy and stays out of the install: its tiles are
+    # third-party and never cached, so offline the app is its lists.
+    assert 'maplibre' not in precache
+    assert 'openfreemap' not in precache and 'nationalmap' not in precache
+    assert 'leaflet' not in precache
     home_query = re.search(r'const HOME_QUERY\s*=\s*new Set\(\[([\s\S]*?)\]\)', source).group(1)
     assert "'roomBuilding'" in home_query
 

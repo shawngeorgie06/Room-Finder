@@ -24,7 +24,7 @@ Live at: [https://njit-commuters-room-finder.onrender.com](https://njit-commuter
 - Future day + time combos fully supported
 
 **Navigation**
-- Campus map (OpenStreetMap tiles) with each building's free count, in words and colour
+- Campus tab: a text-free vector map (MapLibre GL, OpenFreeMap tiles of OpenStreetMap data) with each building's free count, beside the building list
 - Per-building room grid, grouped by floor. A floor recorded in
   `data/campus_metadata.json` wins; otherwise the panel groups by room number (first
   digit, `G`/`B` prefixes are ground). Floor *search* still matches recorded floors only,
@@ -53,7 +53,7 @@ Live at: [https://njit-commuters-room-finder.onrender.com](https://njit-commuter
 ## Stack
 
 - **Backend**: Flask (stdlib `csv` + openpyxl for parsing — no pandas), SQLite for the visitor log
-- **Frontend**: Svelte 5 (runes) built by Vite into the committed `static/app/`; Leaflet.js (vendored, loaded on first map view). No CDN or font requests.
+- **Frontend**: Svelte 5 (runes) built by Vite into the committed `static/app/`; MapLibre GL (bundled, loaded on first map view) drawing OpenFreeMap vector tiles. No CDN or font requests.
 - **Data**: NJIT Banner SSB course schedule export (CSV or XLSX)
 - **Deploy**: `Procfile` runs `gunicorn app:app` (Render-style). Run it as **one worker** — see [Persistence](#persistence-and-scaling).
 
@@ -334,7 +334,7 @@ visitor_log.py       # SQLite visitor log
 data/                # campus_metadata.json
 frontend/            # Svelte app source (src/lib = store, engine source, URL state; src/components)
 static/app/          # Committed Vite build (do not edit)
-templates/, static/  # Server-rendered pages, shared UMD modules, sw.js, vendored Leaflet
+templates/, static/  # Server-rendered pages, shared UMD modules, sw.js
 scripts/             # cache-fingerprint.js, sync-precache.js, check-build.js
 tests/               # pytest suite; tests/browser = Playwright specs + server.py
 bookmarklet/

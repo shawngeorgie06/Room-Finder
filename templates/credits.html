@@ -1,0 +1,29 @@
+{% extends "_page.html" %}
+{% block title %}Credits{% endblock %}
+{% block description %}The map data, map designs, software and fonts NJIT Room Finder uses, and their licenses.{% endblock %}
+{% block content %}
+<h1>Credits</h1>
+<p class="meta">Last updated December 11, 2026</p>
+
+<h2>Map data</h2>
+<ul>
+  <li>Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>, available under the Open Database License (ODbL).</li>
+  <li>Vector tiles © <a href="https://www.openmaptiles.org/">OpenMapTiles</a>, served by <a href="https://openfreemap.org">OpenFreeMap</a>.</li>
+  <li>Satellite imagery of New Jersey: 2020 digital orthophotography, 1 ft resolution, from the <a href="https://njgin.nj.gov/">NJ Office of Information Technology, Office of GIS</a>, served by <a href="https://maps.nj.gov/arcgis/rest/services/Basemap/Orthos_Natural_2020_NJ_WM/MapServer">maps.nj.gov</a>.</li>
+  <li>Satellite imagery outside New Jersey: USDA and USGS, <a href="https://www.usgs.gov/programs/national-geospatial-program/national-map">The National Map: Orthoimagery</a>. U.S. government work in the public domain.</li>
+</ul>
+
+<h2>Map designs</h2>
+<p>The light map is based on OpenFreeMap's <strong>Positron</strong> style (© KlokanTech.com &amp; OpenMapTiles contributors, © CartoDB Inc.) and the dark map on its <strong>Dark</strong> style (© MapTiler.com &amp; OpenMapTiles contributors, © CartoDB Inc.). Both derive from CartoDB Basemaps, designed by Stamen and Paul Norman. Their code is under the BSD 3-Clause License and their design under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</p>
+<p>Modifications made here: every text, icon and shield layer is removed so building labels are the only text; the background, building, water, park and residential fills are recoloured to this site's palette; pattern fills are replaced with solid colours.</p>
+<p>Full texts: <a href="/static/licenses/openfreemap-positron.txt">Positron license</a> · <a href="/static/licenses/openfreemap-dark.txt">Dark license</a></p>
+
+<h2>Software</h2>
+<ul>
+  <li><a href="https://maplibre.org/">MapLibre GL JS</a> 6.20, © MapLibre contributors, BSD 3-Clause License: <a href="/static/licenses/maplibre-gl.txt">full text, including the notices for code it contains</a>.</li>
+  <li><a href="https://svelte.dev/">Svelte</a>, MIT License.</li>
+</ul>
+
+<h2>Fonts</h2>
+<p>Overpass and Overpass Mono, © Delve Withrington and Red Hat, SIL Open Font License 1.1: <a href="/static/licenses/overpass.txt">full text</a>.</p>
+{% endblock %}

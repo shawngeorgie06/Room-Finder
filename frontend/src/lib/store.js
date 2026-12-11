@@ -514,12 +514,17 @@ export function createStore({ request, engine, now = () => Date.now(),
   return {
     get state() { return state; },
     subscribe(fn) { listeners.add(fn); fn(state); return () => listeners.delete(fn); },
-    /** A user interaction: change what the screen is about (only the fields given). */
-    setTarget(patch) {
+    /**
+     * A user interaction: change what the screen is about (only the fields given).
+     * reopen names fields whose panel opens now even though the value is the
+     * one already targeted (the map's chosen building opened as a full panel).
+     */
+    setTarget(patch, { reopen = [] } = {}) {
       const c = state.confirmed;
       // Invariant 9: a newly opened panel never inherits data kept from an
       // earlier open, so it is asked for again and only a guess shows meanwhile.
-      const opened = OPENERS.filter(({ field, opens }) => field in patch && opens(state.target[field], patch[field]));
+      const opened = OPENERS.filter(({ field, opens }) => field in patch
+        && (opens(state.target[field], patch[field]) || (reopen.includes(field) && !!patch[field])));
       const dropped = Object.fromEntries(opened.filter(({ panel }) => c?.[panel]).map(({ panel }) => [panel, null]));
       set({ target: { ...state.target, ...patch }, ...(Object.keys(dropped).length ? { confirmed: { ...c, ...dropped } } : {}) });
       return run({ interactive: true, openingRoom: opened.some(({ field }) => field === 'room'),
@@ -527,6 +532,16 @@ export function createStore({ request, engine, now = () => Date.now(),
     },
     /** Refresh, Retry, the timer, a visibility change: always network-only. */
     refresh() { return run(); },
+    /**
+     * Put back a query the app chose, not the user (undoing a rejected quick
+     * filter): network-only like a refresh (invariant 1), and only if the target
+     * is still the one being undone (`expected`), so a newer choice always wins.
+     */
+    restore(query, expected) {
+      if (queryKey(state.target.query) !== expected) return Promise.resolve();
+      set({ target: { ...state.target, query } });
+      return run();
+    },
     goOffline() {
       gen.begin('offline'); // invariant 2: nothing in flight may land now
       set({ offline: true, provisional: null, busy: false, phase: TERMINAL.has(state.phase) ? state.phase : 'offline' });

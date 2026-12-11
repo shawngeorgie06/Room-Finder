@@ -3,6 +3,9 @@
   import { statusMessage, RETRYABLE, TERMINAL_PHASE } from '../lib/status-text.js';
   import { R } from '../lib/shared.js';
   import Icon from './Icon.svelte';
+  // compact: one light line for the map's floating bar. The status line hides
+  // only once a live answer has settled; warnings and notices always show.
+  let { compact = false } = $props();
 
   const parts = $derived(contextParts());
   const phase = $derived(app.data.phase);
@@ -16,14 +19,14 @@
   const between = $derived(info && (info.status === 'future' || (info.status === 'current' && info.in_session === false)));
 </script>
 
-<section class="when" id="data-status" data-state={phase} aria-label="Time and data status">
+<section class="when" class:compact id="data-status" data-state={phase} aria-label="Time and data status">
   <button type="button" class="moment" onclick={editFilters} data-focus-key="when">
     <span class="lead" class:live={parts.lead === 'Now'}>{parts.lead}</span>
     <span class="time"><span class="day">{parts.day}</span> <span class="clock num">{parts.time}</span>{' '}<span class="tz">ET</span></span>
     {#if parts.window}<span class="window">{parts.window}</span>{/if}
     <span class="change">Change <Icon name="chevron" size={16} /></span>
   </button>
-  <div class="line" class:problem={!healthy && phase !== 'loading'}>
+  <div class="line" class:problem={!healthy && phase !== 'loading'} hidden={compact && healthy && phase === 'success'}>
     <span id="data-status-text">{message}{#if healthy && phase === 'success'}<span class="faint">{' · '}next in {seconds}s</span>{/if}{#if phase === 'refreshing'}<span class="updating faint">{' · '}updating</span>{/if}</span>
     {#if RETRYABLE(phase)}<button type="button" class="btn small" onclick={refreshNow}><Icon name="refresh" size={16} />Retry</button>{/if}
     {#if TERMINAL_PHASE(phase)}<button type="button" class="btn small" onclick={editFilters}>Edit filters</button>{/if}
@@ -76,5 +79,24 @@
   @keyframes appear { from { opacity: 0; } }
   .notice { margin-bottom: 12px; }
   .inline { border: 0; background: none; padding: 0; color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; font-size: inherit; }
-  @media (min-width: 900px) { .clock { font-size: 40px; } }
+  @media (min-width: 900px) { .when:not(.compact) .clock { font-size: 40px; } }
+  /* The map bar's version: plain text on the floating surface. */
+  .compact { margin: 0; gap: 4px; }
+  .compact .moment {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; padding: 6px 10px; border-radius: 10px;
+    background: transparent; background-image: none; box-shadow: none; color: var(--text);
+  }
+  .compact .moment:hover { background: var(--surface-2); }
+  .compact .lead { padding: 0; background: none; color: var(--text-2); font-size: 11px; }
+  .compact .lead.live { background: none; color: var(--brand); }
+  .compact .lead.live::before { background: var(--brand); }
+  .compact .time { gap: 0 5px; }
+  .compact .day, .compact .clock, .compact .tz { order: 0; color: var(--text); font-size: 14px; font-weight: 600; letter-spacing: 0; line-height: 1.3; }
+  .compact .day::after { content: ','; }
+  .compact .tz { color: var(--text-2); font-size: 12px; }
+  .compact .window { font-size: 13px; color: var(--text-2); }
+  .compact .change { display: none; }
+  .compact .line { padding: 0 10px 4px; font-size: 12px; }
+  .compact .line.problem { font-size: 13px; padding: 6px 10px; }
+  .compact ~ .notice { flex-basis: 100%; margin: 2px 0 0; padding: 8px 10px; font-size: 13px; }
 </style>

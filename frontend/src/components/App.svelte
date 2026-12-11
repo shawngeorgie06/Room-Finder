@@ -4,7 +4,6 @@
   import Icon from './Icon.svelte';
   import Search from './Search.svelte';
   import Sheet from './Sheet.svelte';
-  import HomeView from './HomeView.svelte';
   import RoomsView from './RoomsView.svelte';
   import MapView from './MapView.svelte';
   import SettingsView from './SettingsView.svelte';
@@ -15,9 +14,8 @@
   import CookieBanner from './CookieBanner.svelte';
 
   const tabs = [
-    { view: 'dashboard', label: 'Buildings', icon: 'buildings' },
+    { view: 'dashboard', label: 'Campus', icon: 'map' },
     { view: 'rooms', label: 'Rooms', icon: 'rooms' },
-    { view: 'map', label: 'Map', icon: 'map' },
     { view: 'settings', label: 'Settings', icon: 'settings' },
   ];
   const title = $derived(tabs.find(t => t.view === app.view)?.label || 'Room Finder');
@@ -65,15 +63,15 @@
   <div class="side-foot">
     <a href="/privacy">Privacy</a>
     <a href="/terms">Terms</a>
+    <a href="/credits">Credits</a>
     <button type="button" class="linklike" onclick={() => (app.cookieOpen = true)}>Cookies</button>
   </div>
 </aside>
 
-<main id="content" tabindex="-1">
+<main id="content" tabindex="-1" class:full={app.view === 'dashboard'}>
   {#if app.view === 'rooms'}<RoomsView />
-  {:else if app.view === 'map'}<MapView />
   {:else if app.view === 'settings'}<SettingsView />
-  {:else}<HomeView />{/if}
+  {:else}<MapView />{/if}
 </main>
 
 <nav class="tabbar" aria-label="Primary">
@@ -126,6 +124,7 @@
   .tab-icon { display: grid; place-items: center; width: 52px; height: 30px; border-radius: 999px; transition: background-color 0.2s; }
   .tabbar button[aria-current='page'] { color: var(--text); }
   .tabbar button[aria-current='page'] .tab-icon { background: var(--surface-2); color: var(--brand); }
+  main.full { padding: 0 0 calc(var(--tabbar-h) + env(safe-area-inset-bottom)); }
   .sidebar { display: none; }
   @media (min-width: 900px) {
     .topbar, .tabbar { display: none; }
@@ -134,6 +133,7 @@
       padding: 20px 14px; border-right: 1px solid var(--line); background: var(--surface);
     }
     main { margin-left: var(--sidebar-w); padding: 28px 40px 48px; max-width: calc(var(--sidebar-w) + 880px); }
+    main.full { padding: 0; max-width: none; }
   }
   .brand { display: flex; align-items: center; gap: 12px; padding: 4px 6px 6px; }
   .brand-text { display: grid; }

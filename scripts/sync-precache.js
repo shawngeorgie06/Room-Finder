@@ -4,6 +4,9 @@
 // Keep the service worker's PRECACHE in step with the Vite build: every file
 // the built entry needs (static/app/...) replaces the previous build's entries,
 // directly after '/'. Other entries keep their place. --check only verifies.
+// Lazily imported chunks (the MapLibre map and its worker) are left out on
+// purpose: the map's tiles are third-party and never cached, so it cannot draw
+// offline anyway, and the offline app is the lists. Installing stays small.
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -18,7 +21,7 @@ function builtFiles(root) {
     chunk.__seen = true;
     files.add(chunk.file);
     for (const list of [chunk.css, chunk.assets]) for (const file of list || []) files.add(file);
-    for (const next of [...(chunk.imports || []), ...(chunk.dynamicImports || [])]) visit(next);
+    for (const next of chunk.imports || []) visit(next);
   };
   for (const [key, chunk] of Object.entries(manifest)) if (chunk.isEntry) visit(key);
   if (!files.size) throw new Error('The Vite manifest has no entry. Run npm run build.');
