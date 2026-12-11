@@ -217,6 +217,16 @@
   // Focus is tracked as it moves (focusin, and focusout to somewhere else), since
   // by the time the warning is gone the browser has already dropped it.
   let warningFocused = $state(false);
+  // The warning moves in and out of the scrolling section as the sheet turns tight
+  // (a phone rotated, say): focus that was on its Retry follows to the new one.
+  $effect(() => {
+    void tight;
+    if (!warningFocused) return;
+    tick().then(() => {
+      const here = document.activeElement;
+      if (!here || here === document.body) wrap?.querySelector('[data-map-state] button')?.focus();
+    });
+  });
   $effect(() => {
     if (warningFocused && !problem) {
       warningFocused = false;

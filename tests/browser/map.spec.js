@@ -730,6 +730,17 @@ test.describe('campus map on phones', () => {
     }
   });
 
+  test('focus on Retry follows the warning when a rotation makes the sheet tight', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 414, height: 896 });
+    await page.route(STYLES, route => route.fulfill({ status: 503, body: 'Busy' }));
+    await page.goto(appURL);
+    await expect(page.locator('.map-wrap')).toHaveAttribute('data-map-status', 'base-error');
+    await page.locator('[data-map-state]').getByRole('button', { name: 'Retry map' }).focus();
+    await page.setViewportSize({ width: 896, height: 414 });
+    await expect(page.locator('.map-wrap.tight')).toHaveCount(1);
+    await expect(page.locator('[data-map-state]').getByRole('button', { name: 'Retry map' })).toBeFocused();
+  });
+
   test('satellite credits are never off screen while its imagery is on screen', async ({ page, appURL }) => {
     await page.setViewportSize({ width: 568, height: 320 });
     await page.addInitScript(() => { try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
