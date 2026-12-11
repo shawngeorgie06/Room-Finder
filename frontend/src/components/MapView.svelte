@@ -27,6 +27,7 @@
   let wrap = $state(), topFloat = $state();
   let sheetH = $state(0); // phones: the sheet's height, bounded so the map keeps room for its controls
   let stacked = $state(false), stackTop = $state(0); // narrow desktop: the bar spans the map, the panel sits below
+  let tight = $state(false); // phones: too little sheet for a fixed header, so the whole sheet scrolls as one
   const problem = $derived(!['ready', 'loading'].includes(status.state));
   const span = $derived(currentSpan());
   // A quick-filter error shows only while its query is the one on screen.
@@ -69,18 +70,29 @@
     stacked = !!wrap && wide() && wrap.clientWidth < 1000;
     stackTop = stacked && topFloat ? topFloat.offsetHeight + 28 : 0;
     queueMicrotask(() => map?.declutter?.()); // the floating UI moved: re-place the pills around it
-    if (!wrap || wide()) { sheetH = 0; return; }
+    if (!wrap || wide()) { sheetH = 0; tight = false; return; }
     const H = wrap.clientHeight;
     const used = topFloat ? topFloat.getBoundingClientRect().bottom - wrap.getBoundingClientRect().top : 80;
     sheetH = Math.round(Math.max(140, Math.min(H * 0.52, H - used - 96))); // 96: the zoom buttons and a margin
+    // What stays put above and below the list or card's scroll region (handle, warning,
+    // header, footer). On a short phone with a warning and a long notice above, that can
+    // leave the list no room at all; then the sheet scrolls as one instead.
+    const section = panel?.querySelector(':scope > section');
+    const scroller = section?.querySelector(':scope > .scroll');
+    if (!section || !scroller) { tight = false; return; }
+    const fixed = [...panel.children, ...section.children].filter(el => el !== section && el !== scroller).reduce((sum, el) => sum + el.offsetHeight, 0);
+    tight = sheetH - fixed < 140;
   }
+  // The sheet's fixed parts change with the warning and with list or card.
+  $effect(() => { void problem; void code; void geoNote; void spanError; tick().then(measure); });
   onMount(() => {
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(wrap);
     if (topFloat) ro.observe(topFloat);
     if (panel) ro.observe(panel); // the sheet opening or folding moves what the pills must avoid
-    const onWide = () => { isWide = !!wideQuery?.matches; measure(); };
+    // A sheet folded on a phone has no fold on desktop: it opens as the full panel.
+    const onWide = () => { isWide = !!wideQuery?.matches; if (isWide) collapsed = false; measure(); };
     wideQuery?.addEventListener?.('change', onWide);
     return () => { ro.disconnect(); wideQuery?.removeEventListener?.('change', onWide); };
   });
@@ -199,7 +211,7 @@
 {/snippet}
 
 <h1 class="sr-only">Campus</h1>
-<div class="map-wrap" class:collapsed class:stacked class:satellite={mode === 'satellite'} data-map-status={status.state} bind:this={wrap}
+<div class="map-wrap" class:collapsed class:stacked class:tight class:satellite={mode === 'satellite'} data-map-status={status.state} bind:this={wrap}
   style="{sheetH ? `--sheet-h:${sheetH}px;` : ''}{stackTop ? `--stack-top:${stackTop}px;` : ''}">
   <CampusMap bind:this={map} buildings={app.buildings} selected={code} {mode} {fit} {obstacles} onselect={(b, button) => choose(b, button)} onstatus={s => (status = s)} />
 
@@ -389,6 +401,14 @@
   .collapsed .panel > section { visibility: hidden; }
   .panel > section { display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  /* Short phones: one scroll for the whole sheet, the handle row pinned on top. */
+  .tight .panel { overflow-y: auto; overscroll-behavior: contain; scroll-padding-top: 40px; }
+  .tight .panel > section { flex: none; min-height: auto; }
+  .tight .panel .scroll { flex: none; overflow: visible; }
+  .tight .sheet-top { position: sticky; top: 0; z-index: 1; background: var(--surface); padding-bottom: 4px; }
+  .tight .b-foot { position: sticky; bottom: 0; z-index: 1; background: var(--surface); }
+  .tight .panel:has(> .building) { scroll-padding-bottom: 72px; }
+  .collapsed.tight .panel { overflow: hidden; }
 
   .l-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 2px 16px 8px; }
   .l-head h2 { font-size: 19px; font-weight: 800; letter-spacing: -0.02em; }
@@ -467,6 +487,7 @@
     .stacked .panel { top: var(--stack-top, 84px); max-height: calc(100% - var(--stack-top, 84px) - 16px); }
     .panel { left: 16px; right: auto; top: 16px; bottom: auto; width: 344px; height: auto; max-height: calc(100% - 32px); border-radius: 14px; border-bottom: 1px solid var(--line); }
     .sheet-top { display: none; }
+    .collapsed .panel { height: auto; }
     .collapsed .panel > section { visibility: visible; }
     .l-head, .b-head { padding-top: 12px; }
     .map-wrap :global(.maplibregl-ctrl-bottom-left), .map-wrap :global(.maplibregl-ctrl-bottom-right),

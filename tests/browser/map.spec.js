@@ -308,6 +308,22 @@ test.describe('campus map loading', () => {
     expect(styleRequests).toBe(1);
   });
 
+  test('a failed map stylesheet is asked for again on return, so the pills keep their places', async ({ page, appURL }) => {
+    let fail = true, cssRequests = 0;
+    await page.route(/maplibre-gl-[^/]*\.css$/, route => { cssRequests++; return fail ? route.abort() : route.fallback(); });
+    await page.route(STYLES, style);
+    await page.goto(appURL);
+    await expect(page.locator('.map-wrap')).not.toHaveAttribute('data-map-status', /ready|loading/);
+    fail = false;
+    await page.getByRole('button', { name: 'Rooms', exact: true }).first().click();
+    await expect(page.locator('.maplibregl-map')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Campus', exact: true }).first().click();
+    await ready(page);
+    expect(cssRequests).toBe(2);
+    await expect(page.locator('link[rel="stylesheet"][href*="maplibre-gl"]')).toHaveCount(1);
+    expect(await page.locator('.map-label').first().evaluate(el => getComputedStyle(el).position)).toBe('absolute');
+  });
+
   test('leaving the tab mid-load cleans up: no map, no late errors', async ({ page, appURL }) => {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -418,7 +434,8 @@ test.describe('campus map loading', () => {
 
   for (const stalled of ['https://maps.nj.gov/**', 'https://basemap.nationalmap.gov/**']) {
     test(`satellite with one provider stalled (${new URL(stalled.replace('/**', '/')).host}) keeps the imagery that did load and says it is partial`, async ({ page, appURL }) => {
-      await page.addInitScript(() => { window.__rfMapTimeoutMs = 4000; try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
+      // The watchdog is fired by the test once a tile has drawn, not raced against a loaded machine.
+      await page.addInitScript(() => { window.__rfMapTestHooks = true; window.__rfMapTimeoutMs = 600000; try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
       const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
       let served = 0;
       for (const host of ['https://maps.nj.gov/**', 'https://basemap.nationalmap.gov/**']) {
@@ -429,6 +446,8 @@ test.describe('campus map loading', () => {
         });
       }
       await page.goto(appURL);
+      await expect.poll(() => page.evaluate(() => window.__rfMapTiles?.() ?? 0)).toBeGreaterThan(0);
+      await page.evaluate(() => window.__rfMapFireWatchdog());
       await expect(state(page)).toHaveAttribute('data-map-state', 'partial');
       expect(served).toBeGreaterThan(0);
       // The working layer is still on the map, not swapped for the plain ground.
@@ -653,10 +672,14 @@ test.describe('campus map sheet on phones', () => {
       await page.locator('.handle').focus();
       for (let i = 0; i < 6; i++) await page.keyboard.press('Tab');
       await expect.poll(() => page.locator('.panel').evaluate(el => el.scrollTop)).toBe(0);
-      for (const target of [page.locator('.handle'), page.getByRole('group', { name: 'Map style' })]) {
-        const box = await target.boundingBox();
-        const panel = await page.locator('.panel').boundingBox();
-        expect(box.y).toBeGreaterThanOrEqual(panel.y - 1);
+      // Measured together, once the fold has finished moving.
+      await expect.poll(() => page.locator('.panel').evaluate(el => Math.round(el.getBoundingClientRect().height))).toBe(44);
+      const boxes = await page.evaluate(() => {
+        const r = el => el.getBoundingClientRect();
+        return { panel: r(document.querySelector('.panel')), targets: [r(document.querySelector('.handle')), r(document.querySelector('[role="group"][aria-label="Map style"]'))] };
+      });
+      for (const box of boxes.targets) {
+        expect(box.y).toBeGreaterThanOrEqual(boxes.panel.y - 1);
         expect(box.y + box.height).toBeLessThanOrEqual(height);
       }
       await page.locator('.handle').click(); // open again: the warning is back
@@ -835,6 +858,53 @@ test.describe('campus map details', () => {
     await page.goto(appURL);
     await expect(page.locator('.map-wrap .notice.warn')).toContainText('This schedule is for Spring 2026');
     await expect(page.locator('.map-wrap .notice.warn')).toBeVisible();
+  });
+});
+
+test.describe('campus map, cramped', () => {
+  test('at 320px with a stale schedule and a failed map, the building list still has room to use', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.route(STYLES, route => route.fulfill({ status: 403, body: 'Denied' }));
+    await page.route('**/api/schedule-info*', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      await route.fulfill({ response, json: { ...json, status: 'stale', semester: 'Spring 2026', expected_semester: 'Fall 2026' } });
+    });
+    await page.goto(appURL);
+    await expect(page.locator('.map-wrap')).toHaveAttribute('data-map-status', 'base-error');
+    await expect(page.locator('.map-wrap .notice.warn')).toBeVisible();
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 600)));
+    // The warning sends people to the list, so its rows and the finder must be reachable and tappable.
+    for (const target of [page.locator('.finder'), page.locator('.b-row').last()]) {
+      await target.scrollIntoViewIfNeeded();
+      await expect(target).toBeInViewport();
+      expect(await target.evaluate(el => { const r = el.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return el === top || el.contains(top); })).toBe(true);
+    }
+    const row = page.locator('.b-row').first();
+    await row.scrollIntoViewIfNeeded();
+    await expect(row).toBeInViewport();
+    expect(await row.evaluate(el => { const r = el.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return el === top || el.contains(top); })).toBe(true);
+    // Zoom and credits still clear of the sheet.
+    for (const selector of ['.maplibregl-ctrl-zoom-in', '.maplibregl-ctrl-attrib a[href="/credits"]']) {
+      expect(await page.locator(selector).evaluate(el => {
+        const r = el.getBoundingClientRect();
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return el === top || el.contains(top);
+      }), selector).toBe(true);
+    }
+  });
+
+  test('a sheet folded on a phone opens as the full panel when the window widens to desktop', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route(STYLES, style);
+    await page.goto(appURL);
+    await ready(page);
+    await page.locator('.handle').click();
+    await expect(page.locator('.handle')).toHaveAttribute('aria-expanded', 'false');
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await expect.poll(() => page.locator('.panel').evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThan(200);
+    await page.locator('.b-row').first().click();
+    await expect(page.getByRole('dialog')).toBeVisible();
   });
 });
 
