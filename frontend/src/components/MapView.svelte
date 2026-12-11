@@ -54,6 +54,10 @@
     if (wide()) return { top, left: P ? P.right - W.left + 24 : 24, right: 40, bottom: 56 };
     return { top, left: 64, right: 24, bottom: P && !collapsed ? W.bottom - P.top + 40 : 60 }; // left: the zoom buttons
   }
+  /** The floating UI over the map, where a pill could never be tapped. */
+  function obstacles() {
+    return [topFloat, panel, wrap?.querySelector('.modes')].filter(Boolean).flatMap(el => [...el.children].map(c => c.getBoundingClientRect()).concat(el === panel ? [el.getBoundingClientRect()] : []));
+  }
   // Phones: the sheet takes about half the map but always leaves the bar,
   // its warnings and the zoom buttons a clear band above it.
   function measure() {
@@ -61,6 +65,7 @@
     // bar would be squeezed beside the panel, so it takes the full width instead.
     stacked = !!wrap && wide() && wrap.clientWidth < 1000;
     stackTop = stacked && topFloat ? topFloat.offsetHeight + 28 : 0;
+    queueMicrotask(() => map?.declutter?.()); // the floating UI moved: re-place the pills around it
     if (!wrap || wide()) { sheetH = 0; return; }
     const H = wrap.clientHeight;
     const used = topFloat ? topFloat.getBoundingClientRect().bottom - wrap.getBoundingClientRect().top : 80;
@@ -71,6 +76,7 @@
     const ro = new ResizeObserver(measure);
     ro.observe(wrap);
     if (topFloat) ro.observe(topFloat);
+    if (panel) ro.observe(panel); // the sheet opening or folding moves what the pills must avoid
     const onWide = () => { isWide = !!wideQuery?.matches; measure(); };
     wideQuery?.addEventListener?.('change', onWide);
     return () => { ro.disconnect(); wideQuery?.removeEventListener?.('change', onWide); };
@@ -171,14 +177,14 @@
 {/snippet}
 {#snippet mapStatus()}
   <div class="card note map-status" data-map-state={status.state}><p>{status.message}</p>
-    {#if ['base-error', 'timeout', 'labels-error'].includes(status.state)}<button type="button" class="btn small" onclick={() => map?.retry()}>Retry map</button>{/if}
+    {#if ['base-error', 'timeout', 'partial'].includes(status.state)}<button type="button" class="btn small" onclick={() => map?.retry()}>Retry map</button>{/if}
   </div>
 {/snippet}
 
 <h1 class="sr-only">Campus</h1>
 <div class="map-wrap" class:collapsed class:stacked class:satellite={mode === 'satellite'} data-map-status={status.state} bind:this={wrap}
   style="{sheetH ? `--sheet-h:${sheetH}px;` : ''}{stackTop ? `--stack-top:${stackTop}px;` : ''}">
-  <CampusMap bind:this={map} buildings={app.buildings} selected={code} {mode} {fit} onselect={(b, button) => choose(b, button)} onstatus={s => (status = s)} />
+  <CampusMap bind:this={map} buildings={app.buildings} selected={code} {mode} {fit} {obstacles} onselect={(b, button) => choose(b, button)} onstatus={s => (status = s)} />
 
   <div class="float top" bind:this={topFloat}>
     <div class="bar card">

@@ -375,10 +375,14 @@ test.describe('campus map loading', () => {
     await expect(pill(page, 'CKB · 0')).toBeVisible();
     // A theme change with tiles still held restyles the same map element.
     const element = await page.locator('.maplibregl-map').elementHandle();
+    const darkStyle = page.waitForRequest(r => r.url().endsWith('/styles/dark'));
     await page.emulateMedia({ colorScheme: 'dark' });
+    await darkStyle;
     await expect(pill(page, 'CKB · 0')).toBeVisible();
-    expect(await element.evaluate(el => el.isConnected)).toBe(true);
     release();
+    await ready(page);
+    expect(await element.evaluate(el => el.isConnected)).toBe(true);
+    expect(await page.locator('.maplibregl-map').count()).toBe(1);
   });
 
   test('a basemap whose every tile is missing is a failure, not ready', async ({ page, appURL }) => {
@@ -408,6 +412,45 @@ test.describe('campus map loading', () => {
     await ready(page);
   });
 
+  for (const stalled of ['https://maps.nj.gov/**', 'https://basemap.nationalmap.gov/**']) {
+    test(`satellite with one provider stalled (${new URL(stalled.replace('/**', '/')).host}) keeps the imagery that did load and says it is partial`, async ({ page, appURL }) => {
+      await page.addInitScript(() => { window.__rfMapTimeoutMs = 2500; try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
+      const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
+      let served = 0;
+      for (const host of ['https://maps.nj.gov/**', 'https://basemap.nationalmap.gov/**']) {
+        await page.route(host, async route => {
+          if (host === stalled) return; // never answers
+          served++;
+          return route.fulfill({ contentType: 'image/png', body: PIXEL });
+        });
+      }
+      await page.goto(appURL);
+      await expect(state(page)).toHaveAttribute('data-map-state', 'partial');
+      expect(served).toBeGreaterThan(0);
+      // The working layer is still on the map, not swapped for the plain ground.
+      expect(await page.locator('.maplibregl-ctrl-attrib').innerText()).toMatch(/NJ Office of GIS|USGS/);
+      await expect(pill(page, 'CKB · 2')).toBeVisible();
+      await expect(state(page).getByRole('button', { name: 'Retry map' })).toBeVisible();
+    });
+  }
+
+  test('a map library that arrives after the watchdog builds the plain map but asks no provider', async ({ page, appURL }) => {
+    await page.addInitScript(() => { window.__rfMapTimeoutMs = 1200; try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route(/maplibre-gl-[^/]*\.js$/, async route => { await held; await route.fallback(); });
+    let imagery = 0;
+    await page.route('https://maps.nj.gov/**', route => { imagery++; return route.abort(); });
+    await page.route('https://basemap.nationalmap.gov/**', route => { imagery++; return route.abort(); });
+    await page.goto(appURL);
+    await expect(page.locator('.map-wrap')).toHaveAttribute('data-map-status', 'timeout');
+    release();
+    await expect(pill(page, 'CKB · 2')).toBeVisible();
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 800)));
+    expect(imagery).toBe(0);
+    await expect(page.locator('.map-wrap')).toHaveAttribute('data-map-status', 'timeout');
+  });
+
   test('pill animations never move a pill off its building', async ({ page, appURL }) => {
     await page.route(STYLES, style);
     await page.goto(appURL);
@@ -417,6 +460,35 @@ test.describe('campus map loading', () => {
     await page.getByRole('group', { name: 'Free for' }).getByRole('button', { name: 'All day' }).click();
     await expect(pill(page, 'CKB · 0')).toBeVisible();
     expect(await check()).toBe(true);
+  });
+});
+
+const shownPills = page => page.locator('.map-label').evaluateAll(els => els.filter(el => getComputedStyle(el).visibility !== 'hidden').map(el => el.dataset.code).sort());
+const reachable = page => page.locator('.map-label').evaluateAll(els => els.filter(el => getComputedStyle(el).visibility !== 'hidden').map(el => {
+  const r = el.getBoundingClientRect();
+  const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  return [el.dataset.code, !!top && el.contains(top)];
+}).filter(([, ok]) => !ok).map(([code]) => code));
+
+test.describe('campus map return trip', () => {
+  test('back from a building card shows the same pills as before, all on screen', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route(STYLES, style);
+    await page.goto(appURL);
+    await ready(page);
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 900)));
+    const before = await shownPills(page);
+    await pill(page, 'CKB · 2').click();
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 900)));
+    await page.getByRole('button', { name: 'Back to all buildings' }).click();
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1100)));
+    expect(await shownPills(page)).toEqual(before);
+    const wrap = await page.locator('.map-wrap').boundingBox();
+    for (const box of await page.locator('.map-label').evaluateAll(els => els.filter(el => getComputedStyle(el).visibility !== 'hidden').map(el => el.getBoundingClientRect().toJSON()))) {
+      expect(box.top).toBeGreaterThanOrEqual(wrap.y);
+      expect(box.bottom).toBeLessThanOrEqual(wrap.y + wrap.height);
+    }
+    expect(await reachable(page)).toEqual([]);
   });
 });
 
@@ -430,6 +502,8 @@ test.describe('campus map at 320px', () => {
     const box = await target.boundingBox();
     expect(box.y).toBeGreaterThan(0);
     expect(box.y + box.height).toBeLessThan(568);
+    // Every pill on show can be tapped: none sits under the credits, zoom or panels.
+    expect(await reachable(page)).toEqual([]);
     await target.click(); // a real pointer tap
     await expect(page.locator('section.building')).toContainText('2 open');
 
@@ -462,17 +536,29 @@ test.describe('quick filters near midnight', () => {
 });
 
 test.describe('campus map details', () => {
-  test('tapping the same quick filter twice sends one request', async ({ page, appURL }) => {
+  test('tapping the same quick filter twice sends one request, and a rejection puts the last filter back', async ({ page, appURL }) => {
     await page.route(STYLES, style);
     await page.goto(appURL);
     await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
     const asked = [];
-    page.on('request', r => { const u = new URL(r.url()); if (u.pathname === '/api/rooms/all' && u.searchParams.get('until')) asked.push(u.search); });
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route('**/api/rooms/all*', async route => {
+      const url = new URL(route.request().url());
+      if (!url.searchParams.get('until')) return route.fallback();
+      asked.push(url.search);
+      await held; // the server answers only after the second tap
+      return route.fulfill({ status: 400, json: { error: 'This time window has ended.', error_code: 'window_ended' } });
+    });
     const allDay = page.getByRole('group', { name: 'Free for' }).getByRole('button', { name: 'All day' });
     await allDay.click();
     await allDay.click();
-    await expect(pill(page, 'CKB · 0')).toBeVisible();
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)));
+    await expect.poll(() => asked.length).toBe(1);
+    release();
+    await expect(page.getByRole('alert')).toContainText('previous one is back');
+    await expect(page).not.toHaveURL(/until=/);
+    await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 400)));
     expect(asked.length).toBe(1);
   });
 

@@ -11,7 +11,8 @@
   import { announce } from '../lib/announce.js';
 
   // fit(): the room the floating bar and panel take now, as padding {top, right, bottom, left}.
-  let { buildings = [], selected = '', mode = 'map', fit = () => ({}), onselect = () => {}, onstatus = () => {} } = $props();
+  // obstacles(): screen rects of the floating UI over the map (bar, panel), where a pill cannot be tapped.
+  let { buildings = [], selected = '', mode = 'map', fit = () => ({}), obstacles = () => [], onselect = () => {}, onstatus = () => {} } = $props();
   let container;
   let maplibre = null, map = null, markers = [], credits = null;
   let current = null, lastState = '', fitted = false;
@@ -88,10 +89,20 @@
   // first, then most free; a pill that would overlap tries below, right and
   // left of its point, and is hidden (and out of the tab order) if none fit.
   // Positions come from map.project at a settled camera, never mid-animation.
-  function declutter() {
+  // Anything over the map (its zoom buttons and credits, the floating bar and
+  // panel) is an obstacle too: a pill under one could be focused but never
+  // tapped, so it is placed elsewhere or hidden like a colliding one.
+  function blockers() {
+    if (!container) return [];
+    const box = container.getBoundingClientRect();
+    const own = [...container.querySelectorAll('.maplibregl-ctrl-group, .maplibregl-ctrl-attrib')].map(el => el.getBoundingClientRect());
+    return [...own, ...obstacles()].filter(r => r && r.width && r.height)
+      .map(r => ({ left: r.left - box.left - 2, right: r.right - box.left + 2, top: r.top - box.top - 2, bottom: r.bottom - box.top + 2 }));
+  }
+  export function declutter() {
     if (!map) return;
     const order = [...markers].sort((a, b) => (b.code === selected) - (a.code === selected) || b.free - a.free || a.code.localeCompare(b.code));
-    const placed = [];
+    const placed = blockers();
     const hits = r => placed.some(p => r.left < p.right && p.left < r.right && r.top < p.bottom && p.top < r.bottom);
     for (const m of order) {
       const w = m.button.offsetWidth, h = m.button.offsetHeight;
@@ -130,6 +141,9 @@
   export function refit(animate = true) {
     const bounds = campusBounds();
     if (!map || !bounds) return;
+    // A glide to a building leaves its padding on the camera, and fitBounds
+    // would add its own on top; start from none so the fit is exactly this one.
+    map.setPadding({ top: 0, right: 0, bottom: 0, left: 0 });
     map.fitBounds(bounds, { padding: padding(), maxZoom: 17, duration: animate && !reduced() ? 700 : 0 });
     fitted = true;
   }
@@ -155,7 +169,14 @@
       clearTimeout(attempt.timer);
       report(state);
     };
-    attempt.timer = setTimeout(() => { settle('timeout'); attempt.controller.abort(); }, timeoutMs());
+    // The watchdog: with nothing drawn, a timeout (and back to the plain ground);
+    // with some imagery drawn (one provider answered), keep it and say it is partial.
+    attempt.tiles = 0;
+    attempt.timer = setTimeout(() => {
+      if (attempt.tiles > 0) { settle('partial'); attempt.cleanup?.(); return; }
+      settle('timeout');
+      attempt.controller.abort();
+    }, timeoutMs());
 
     let lib;
     try { lib = maplibre ?? await loadMapLibre(); }
@@ -163,7 +184,10 @@
     if (!live()) return;
     maplibre = lib;
     const theme = dark() ? 'dark' : 'light';
+    // A library that arrives after the watchdog still gets the plain map and
+    // the pills, but no provider request: that attempt is over.
     if (!map && !create(lib, theme)) return;
+    if (attempt.controller.signal.aborted) return;
 
     // The basemap: satellite needs no style request; the vector style is fetched.
     let style = null;
@@ -172,7 +196,7 @@
       try { style = await fetchStyle(theme, attempt.controller.signal); }
       catch { /* a failed or timed-out style: the plain ground stays, the pills with it */ }
     }
-    if (!live()) return;
+    if (!live() || attempt.controller.signal.aborted) return;
     // Credits follow the view: the vector map's providers, or the imagery's own line.
     if (credits) map.removeControl(credits);
     credits = new lib.AttributionControl({ compact: false, customAttribution: ATTRIBUTION[mode === 'satellite' ? 'satellite' : 'map'] });
@@ -186,15 +210,14 @@
     // real vector tile has buildings; a raster tile counts once it has an image. A style without tile sources (a plain
     // ground) needs none. The listeners go on before the style, so a quick one is not missed.
     const tiled = Object.values(style.sources || {}).some(s => s.type === 'vector' || s.type === 'raster');
-    let tilesWithData = 0;
     const kinds = Object.fromEntries(Object.entries(style.sources || {}).map(([id, src]) => [id, src.type]));
     const drawable = e => (kinds[e.sourceId] === 'vector' ? Object.keys(e.tile.buckets || {}).length > 0 : kinds[e.sourceId] === 'raster');
-    const onData = e => { if (live() && e.tile && e.tile.state === 'loaded' && drawable(e)) tilesWithData++; };
+    const onData = e => { if (live() && e.tile && e.tile.state === 'loaded' && drawable(e)) attempt.tiles++; };
     const onError = () => { if (live()) { attempt.errored = true; settle('base-error'); } };
     const onIdle = () => {
       if (!live() || attempt.settled || !attempt.styled) return;
       if (attempt.errored || !map.isStyleLoaded() || !map.areTilesLoaded()) return;
-      settle(!tiled || tilesWithData > 0 ? 'ready' : 'base-error');
+      settle(!tiled || attempt.tiles > 0 ? 'ready' : 'base-error');
     };
     map.on('sourcedata', onData);
     map.on('error', onError);

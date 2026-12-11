@@ -35,6 +35,9 @@ export function loadMapLibre() {
       const maplibre = mod.default ?? mod;
       // MapLibre 6 parses tiles in a module worker; the build emits it as its own hashed file.
       maplibre.setWorkerUrl(worker.default);
+      // Satellite draws two photo providers at once; with MapLibre's default of
+      // 16 image requests, a stalled one would starve the other. 48 lets both run.
+      maplibre.setMaxParallelImageRequests?.(48);
       return maplibre;
     })
     .catch(error => { lib = null; throw error; });
@@ -76,9 +79,11 @@ export const satelliteStyle = theme => {
   return {
     version: 8,
     sources: {
+      // USGS first: it needs few tiles (to zoom 16), so it is asked first and
+      // never waits behind the state's many.
+      usgs: { type: 'raster', tiles: [USGS_TILES], tileSize: 256, maxzoom: 16, attribution: USGS_CREDIT },
       // NJ's 2020 orthophotos: 1 ft pixels, cached in Web Mercator to zoom 20.
       nj: { type: 'raster', tiles: [NJ_TILES], tileSize: 256, minzoom: 8, maxzoom: 20, bounds: [-75.6, 38.9, -73.88, 41.36], attribution: NJ_CREDIT },
-      usgs: { type: 'raster', tiles: [USGS_TILES], tileSize: 256, maxzoom: 16, attribution: USGS_CREDIT },
     },
     layers: [
       { id: 'background', type: 'background', paint: { 'background-color': theme === 'dark' ? '#101113' : '#d9d6cf' } },
@@ -110,6 +115,7 @@ export const MESSAGES = {
   offline: 'You are offline. Use the building list; the map may be unavailable.',
   'base-error': 'The map could not load. Retry or use the building list to find rooms.',
   timeout: 'Map loading timed out. Retry or use the building list to find rooms.',
+  partial: 'Part of the map imagery did not load. Retry, or keep using the map and the building list.',
   unavailable: 'Map unavailable. Use the building list to find rooms.',
 };
 export const status = state => ({ state, message: MESSAGES[state], fallback: state !== 'ready' });

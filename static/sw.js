@@ -5,12 +5,12 @@
  * The /static/app/ entries are the hashed Vite build, written by `npm run build`
  * (scripts/sync-precache.js); the fingerprint then covers their bytes.
  */
-const CACHE_VERSION = 'room-finder-v15-be86aabfe97eb728e850c6fedf9398346e882cbf2fda3d3861e4cdd68b2442c3';
+const CACHE_VERSION = 'room-finder-v15-117c60d478dc767cbbcee0ef3d8b98aab0916df2316d8a58fb8df9543430d41d';
 const FETCH_TIMEOUT_MS = 8000;
 const PRECACHE = [
   '/',
+  '/static/app/assets/main-BFEhJTKX.js',
   '/static/app/assets/main-D9zbwwUO.css',
-  '/static/app/assets/main-JkHLqLST.js',
   '/static/app/assets/overpass-latin-wght-normal-qAR8M_co.woff2',
   '/static/app/assets/overpass-mono-latin-400-normal-VINZG6Js.woff2',
   '/static/app/assets/overpass-mono-latin-700-normal-D6nRBrbd.woff2',
