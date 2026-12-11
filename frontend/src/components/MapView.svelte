@@ -60,7 +60,10 @@
   }
   /** The floating UI over the map, where a pill could never be tapped. */
   function obstacles() {
-    return [topFloat, panel, wrap?.querySelector('.modes')].filter(Boolean).flatMap(el => [...el.children].map(c => c.getBoundingClientRect()).concat(el === panel ? [el.getBoundingClientRect()] : []));
+    // The bar's parts one by one (its row is mostly see-through), and the panel as
+    // the box it is: its content can scroll far past its edges, but it clips it.
+    const floats = [topFloat, wrap?.querySelector('.float .modes')].filter(Boolean).flatMap(el => [...el.children].map(c => c.getBoundingClientRect()));
+    return panel ? floats.concat([panel.getBoundingClientRect()]) : floats;
   }
   // Phones: the sheet takes about half the map but always leaves the bar,
   // its warnings and the zoom buttons a clear band above it.
@@ -206,7 +209,8 @@
 {#snippet mapStatus()}
   <div class="card note map-status" data-map-state={status.state}
     onfocusin={() => (warningFocused = true)} onfocusout={e => { if (e.relatedTarget) warningFocused = false; }}><p>{status.message}</p>
-    {#if ['base-error', 'timeout', 'partial'].includes(status.state)}<button type="button" class="btn small" onclick={() => map?.retry()}>Retry map</button>{/if}
+    {#if ['base-error', 'timeout', 'partial'].includes(status.state)}<button type="button" class="btn small" onclick={() => map?.retry()}>Retry map</button>
+    {:else if status.state === 'lib-error'}<button type="button" class="btn small" onclick={() => location.reload()}>Reload page</button>{/if}
   </div>
 {/snippet}
 

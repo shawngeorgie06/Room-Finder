@@ -216,7 +216,7 @@ button.row:active, a.row:active { background: var(--line); }
 }
 
 /* MapLibre controls, matched to the floating cards. Doubled classes beat
-   maplibre-gl.css, which loads later with the map chunk. */
+   maplibre-gl.css (added with the map chunk) whatever the order. */
 .maplibregl-map.maplibregl-map { font: 12px var(--font); }
 /* Controls and credits stay above the building pills. */
 .maplibregl-ctrl-bottom-left.maplibregl-ctrl-bottom-left, .maplibregl-ctrl-bottom-right.maplibregl-ctrl-bottom-right { z-index: 10; }

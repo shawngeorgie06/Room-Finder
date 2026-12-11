@@ -308,20 +308,24 @@ test.describe('campus map loading', () => {
     expect(styleRequests).toBe(1);
   });
 
-  test('a failed map stylesheet is asked for again on return, so the pills keep their places', async ({ page, appURL }) => {
-    let fail = true, cssRequests = 0;
-    await page.route(/maplibre-gl-[^/]*\.css$/, route => { cssRequests++; return fail ? route.abort() : route.fallback(); });
+  test('a map library that failed to download offers a reload, which brings it with its own stylesheet', async ({ page, appURL }) => {
+    let fail = true, requests = 0;
+    await page.route(/\/assets\/maplibre-[\w-]{8}\.js$/, route => { requests++; return fail ? route.abort() : route.fallback(); });
     await page.route(STYLES, style);
-    await page.goto(appURL);
-    await expect(page.locator('.map-wrap')).not.toHaveAttribute('data-map-status', /ready|loading/);
+    await page.goto(appURL + '?day=Monday&at=11:00');
+    await expect(state(page)).toHaveAttribute('data-map-state', 'lib-error');
     fail = false;
+    await state(page).getByRole('button', { name: 'Reload page' }).click();
+    await ready(page);
+    await expect(page).toHaveURL(/at=11/); // the same view after the reload
+    expect(requests).toBeGreaterThanOrEqual(2);
+    await expect(page.locator('style[data-maplibre]')).toHaveCount(1);
+    expect(await page.locator('.map-label').first().evaluate(el => getComputedStyle(el).position)).toBe('absolute');
+    // Back after leaving: one stylesheet still, pills still placed.
     await page.getByRole('button', { name: 'Rooms', exact: true }).first().click();
-    await expect(page.locator('.maplibregl-map')).toHaveCount(0);
     await page.getByRole('button', { name: 'Campus', exact: true }).first().click();
     await ready(page);
-    expect(cssRequests).toBe(2);
-    await expect(page.locator('link[rel="stylesheet"][href*="maplibre-gl"]')).toHaveCount(1);
-    expect(await page.locator('.map-label').first().evaluate(el => getComputedStyle(el).position)).toBe('absolute');
+    await expect(page.locator('style[data-maplibre]')).toHaveCount(1);
   });
 
   test('leaving the tab mid-load cleans up: no map, no late errors', async ({ page, appURL }) => {
@@ -496,7 +500,7 @@ test.describe('campus map loading', () => {
     await page.addInitScript(() => { window.__rfMapTimeoutMs = 1200; try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
     let release;
     const held = new Promise(resolve => { release = resolve; });
-    await page.route(/maplibre-gl-[^/]*\.js$/, async route => { await held; await route.fallback(); });
+    await page.route(/\/assets\/maplibre-[\w-]{8}\.js$/, async route => { await held; await route.fallback(); });
     let imagery = 0;
     await page.route('https://maps.nj.gov/**', route => { imagery++; return route.abort(); });
     await page.route('https://basemap.nationalmap.gov/**', route => { imagery++; return route.abort(); });
@@ -608,6 +612,29 @@ test.describe('campus map return trip', () => {
 const ALL_BUILDINGS = ['CAB', 'CAMP', 'CKB', 'COLT', 'CTR', 'CULM', 'DHRH', 'ECEC', 'FENS', 'FMH', 'GITC', 'HUD', 'KUPF', 'MALL', 'ME', 'TIER', 'WEC', 'WEST'];
 test.describe('campus map return trip, every building', () => {
   test.use({ fixtureSchedule: [ALL_BUILDINGS.map((building, i) => ({ building, room: String(100 + i), days: [0], time_start: '09:00', time_end: '10:00', capacity: 30, course: `T ${i}`, title: 'x', instructor: 'y', term: 202690 })), { option: true }] });
+  test('scrolling a cramped sheet to the bottom does not hide the pills above it', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.route(STYLES, route => route.fulfill({ status: 403, body: 'Denied' }));
+    await page.route('**/api/schedule-info*', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      await route.fulfill({ response, json: { ...json, status: 'stale', semester: 'Spring 2026', expected_semester: 'Fall 2026' } });
+    });
+    await page.goto(appURL);
+    await expect(page.locator('.map-wrap')).toHaveAttribute('data-map-status', 'base-error');
+    await expect(page.locator('.map-wrap.tight')).toHaveCount(1);
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 600)));
+    const before = await shownPills(page);
+    expect(before.length).toBeGreaterThan(0);
+    await page.locator('.b-row').last().scrollIntoViewIfNeeded();
+    await page.locator('.maplibregl-ctrl-zoom-in').click();
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 700)));
+    await page.locator('.maplibregl-ctrl-zoom-out').click();
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 700)));
+    expect((await shownPills(page)).length).toBeGreaterThan(0);
+    expect(await reachable(page)).toEqual([]);
+  });
+
   for (const [width, height, lateFont] of [[320, 568, false], [390, 844, false], [320, 568, true]]) for (const mode of ['map', 'satellite']) {
     test(`at ${width}px (${mode}${lateFont ? ', font arriving after the first fit' : ''}) Back shows exactly the pills shown before`, async ({ page, appURL }) => {
       await page.setViewportSize({ width, height });

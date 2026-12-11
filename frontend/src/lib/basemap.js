@@ -29,30 +29,19 @@ const TINTS = {
   dark: { background: '#16171a', building: '#24262b', water: '#18222b', park: '#1a231c', landuse_park: '#1a231c', landuse_residential: '#1a1b1f' },
 };
 
-// MapLibre's stylesheet, added by hand rather than as a CSS import: the bundler
-// adds an imported stylesheet once, so if that one request failed, a retry would
-// "succeed" without it and the markers would lose their placement. A failed
-// link is removed and the next attempt adds a fresh one.
-let cssLink = null;
-function loadCss(href) {
-  if (cssLink?.dataset.loaded) return Promise.resolve();
-  cssLink?.remove();
-  return new Promise((resolve, reject) => {
-    const link = document.createElement('link');
-    link.rel = 'stylesheet';
-    link.href = href;
-    link.onload = () => { link.dataset.loaded = '1'; resolve(); };
-    link.onerror = () => { link.remove(); if (cssLink === link) cssLink = null; reject(new Error('Map stylesheet failed to load')); };
-    cssLink = link;
-    document.head.appendChild(link);
-  });
-}
-
 let lib = null;
 export function loadMapLibre() {
-  lib ??= Promise.all([import('maplibre-gl'), import('maplibre-gl/dist/maplibre-gl-worker.mjs?url'), import('maplibre-gl/dist/maplibre-gl.css?url').then(css => loadCss(css.default))])
+  lib ??= Promise.all([import('./maplibre.js'), import('maplibre-gl/dist/maplibre-gl-worker.mjs?url')])
     .then(([mod, worker]) => {
-      const maplibre = mod.default ?? mod;
+      const maplibre = mod.maplibre.default ?? mod.maplibre;
+      // The stylesheet travels inside the library's chunk, so it can never be
+      // missing while the library is there. First in <head>: app.css wins ties.
+      if (!document.querySelector('style[data-maplibre]')) {
+        const style = document.createElement('style');
+        style.dataset.maplibre = '';
+        style.textContent = mod.css;
+        document.head.prepend(style);
+      }
       // MapLibre 6 parses tiles in a module worker; the build emits it as its own hashed file.
       maplibre.setWorkerUrl(worker.default);
       // Satellite draws two photo providers at once; with MapLibre's default of
@@ -135,6 +124,7 @@ export const MESSAGES = {
   offline: 'You are offline. Use the building list; the map may be unavailable.',
   'base-error': 'The map could not load. Retry or use the building list to find rooms.',
   timeout: 'Map loading timed out. Retry or use the building list to find rooms.',
+  'lib-error': 'The map could not download. Reload the page to try again, or use the building list.',
   partial: 'Part of the map imagery did not load. Retry, or keep using the map and the building list.',
   unavailable: 'Map unavailable. Use the building list to find rooms.',
 };

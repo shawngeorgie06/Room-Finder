@@ -12,25 +12,6 @@
       "assets/maplibre-gl-worker-B9FtPRkf.mjs"
     ]
   },
-  "../node_modules/maplibre-gl/dist/maplibre-gl.css?url": {
-    "file": "assets/maplibre-gl-gqgXDBEe.js",
-    "name": "maplibre-gl",
-    "src": "../node_modules/maplibre-gl/dist/maplibre-gl.css?url",
-    "isDynamicEntry": true,
-    "assets": [
-      "assets/maplibre-gl-qvkd0SPb.css"
-    ]
-  },
-  "../node_modules/maplibre-gl/dist/maplibre-gl.mjs": {
-    "file": "assets/maplibre-gl-CqMPE3lg.js",
-    "name": "maplibre-gl",
-    "src": "../node_modules/maplibre-gl/dist/maplibre-gl.mjs",
-    "isDynamicEntry": true
-  },
-  "/home/ubuntu/Projects/Room-Finder/node_modules/maplibre-gl/dist/maplibre-gl.css": {
-    "file": "assets/maplibre-gl-qvkd0SPb.css",
-    "src": "/home/ubuntu/Projects/Room-Finder/node_modules/maplibre-gl/dist/maplibre-gl.css"
-  },
   "src/fonts/overpass-latin-wght-normal.woff2": {
     "file": "assets/overpass-latin-wght-normal-qAR8M_co.woff2",
     "src": "src/fonts/overpass-latin-wght-normal.woff2"
@@ -43,15 +24,20 @@
     "file": "assets/overpass-mono-latin-700-normal-D6nRBrbd.woff2",
     "src": "src/fonts/overpass-mono-latin-700-normal.woff2"
   },
+  "src/lib/maplibre.js": {
+    "file": "assets/maplibre-DAa28Uxc.js",
+    "name": "maplibre",
+    "src": "src/lib/maplibre.js",
+    "isDynamicEntry": true
+  },
   "src/main.js": {
-    "file": "assets/main-DBd5lwJp.js",
+    "file": "assets/main-D-YYvKtJ.js",
     "name": "main",
     "src": "src/main.js",
     "isEntry": true,
     "dynamicImports": [
-      "../node_modules/maplibre-gl/dist/maplibre-gl.mjs",
-      "../node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs?url",
-      "../node_modules/maplibre-gl/dist/maplibre-gl.css?url"
+      "src/lib/maplibre.js",
+      "../node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs?url"
     ],
     "css": [
       "assets/main-Btv6XLQV.css"

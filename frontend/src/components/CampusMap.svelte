@@ -34,7 +34,7 @@
   const reduced = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
   function report(state) {
-    failed = state === 'unavailable';
+    failed = state === 'unavailable' || state === 'lib-error'; // no map at all: a plain panel colour
     onstatus(status(state));
     if (state !== lastState && state !== 'loading' && state !== 'ready') announce(status(state).message);
     lastState = state;
@@ -210,7 +210,10 @@
 
     let lib;
     try { lib = maplibre ?? await loadMapLibre(); }
-    catch { if (live()) { clearTimeout(attempt.timer); report('unavailable'); } return; }
+    // The library did not download. Browsers remember a failed import for the
+    // life of the page, so only a reload can fetch it again (unlike a missing WebGL,
+    // which nothing fixes).
+    catch { if (live()) { clearTimeout(attempt.timer); report('lib-error'); } return; }
     if (!live()) return;
     maplibre = lib;
     const theme = attempt.theme;
