@@ -29,6 +29,7 @@
   let stacked = $state(false), stackTop = $state(0); // narrow desktop: the bar spans the map, the panel sits below
   let cramped = $state(false); // phones on their side: the open sheet leaves no map to speak of
   let tight = $state(false); // phones: too little sheet for a fixed header, so the whole sheet scrolls as one
+  let pinFoot = $state(false); // tight, but tall enough that the card's button can stay pinned below
   const problem = $derived(!['ready', 'loading'].includes(status.state));
   const span = $derived(currentSpan());
   // A quick-filter error shows only while its query is the one on screen.
@@ -76,7 +77,7 @@
     queueMicrotask(() => map?.declutter?.()); // the floating UI moved: re-place the pills around it
     if (!wrap) return;
     // Desktop: the panel runs from its top to 16px above the bottom of the map.
-    if (wide()) { sheetH = 0; cramped = false; tight = !!panel && tooShort(wrap.clientHeight - panel.offsetTop - 16); return; }
+    if (wide()) { sheetH = 0; cramped = false; setTight(wrap.clientHeight - panel?.offsetTop - 16); return; }
     const H = wrap.clientHeight;
     // The bar's full height, even where it is capped to scroll (below).
     const used = topFloat ? topFloat.offsetTop + topFloat.scrollHeight : 80;
@@ -84,11 +85,18 @@
     // (a phone on its side) that 140 would reach up under the bar.
     // Never under 120 (handle, heading and a row): on a short screen with long
     // notices the bar gives way instead, scrolling within what is left.
-    sheetH = Math.round(Math.max(Math.min(120, H * 0.6), Math.min(140, H - used - 8), Math.min(H * 0.52, H - used - 96)));
+    sheetH = Math.round(Math.max(Math.min(120, H * 0.6), Math.min(140, H - used - 8), Math.min(H * 0.44, H - used - 96))); // 44%: the map keeps the larger share
     // Too little map left for the zoom buttons: they (and the credits) wait for the
     // sheet to fold, rather than sit under the bar.
     cramped = H - used - sheetH < 80; // normally 96 are kept clear
-    tight = tooShort(sheetH);
+    setTight(sheetH);
+  }
+  function setTight(room) {
+    tight = !!panel && tooShort(room);
+    // A pinned footer needs room beside it: under ~140px of scrolling section it
+    // would cover the card's own rows, so it scrolls with them instead.
+    const top = panel?.querySelector(':scope > .sheet-top')?.offsetHeight || 0;
+    pinFoot = tight && room - top >= 140;
   }
   // What stays put above and below the list or card's scroll region (handle, warning,
   // header, footer). On a short screen with a warning and long notices, that can leave
@@ -97,7 +105,10 @@
     const section = panel?.querySelector(':scope > section');
     const scroller = section?.querySelector(':scope > .scroll');
     if (!section || !scroller) return false;
-    const fixed = [...panel.children, ...section.children].filter(el => el !== section && el !== scroller).reduce((sum, el) => sum + el.offsetHeight, 0);
+    // The map warning counts wherever it sits (in tight mode it scrolls with the
+    // section), so moving it never flips the decision back.
+    const note = panel.querySelector('.sheet-note');
+    const fixed = [...panel.children, ...section.children].filter(el => el !== section && el !== scroller && el !== note).reduce((sum, el) => sum + el.offsetHeight, 0) + (note?.offsetHeight || 0);
     return room - fixed < 140;
   }
   // The sheet's fixed parts change with the warning and with list or card.
@@ -206,6 +217,16 @@
   // Focus is tracked as it moves (focusin, and focusout to somewhere else), since
   // by the time the warning is gone the browser has already dropped it.
   let warningFocused = $state(false);
+  // The warning moves in and out of the scrolling section as the sheet turns tight
+  // (a phone rotated, say): focus that was on its Retry follows to the new one.
+  $effect(() => {
+    void tight;
+    if (!warningFocused) return;
+    tick().then(() => {
+      const here = document.activeElement;
+      if (!here || here === document.body) wrap?.querySelector('[data-map-state] button')?.focus();
+    });
+  });
   $effect(() => {
     if (warningFocused && !problem) {
       warningFocused = false;
@@ -220,6 +241,8 @@
     <button type="button" aria-pressed={mode === 'satellite'} onclick={() => setMode('satellite')}>Satellite</button>
   </div>
 {/snippet}
+<!-- Tight sheets: the warning scrolls with the section instead of taking fixed room. -->
+{#snippet tightNote()}{#if problem && !isWide && !collapsed && tight}<div class="sheet-note">{@render mapStatus()}</div>{/if}{/snippet}
 {#snippet mapStatus()}
   <div class="card note map-status" data-map-state={status.state}
     onfocusin={() => (warningFocused = true)} onfocusout={e => { if (e.relatedTarget) warningFocused = false; }}><p>{status.message}</p>
@@ -229,9 +252,9 @@
 {/snippet}
 
 <h1 class="sr-only">Campus</h1>
-<div class="map-wrap" class:collapsed class:stacked class:tight class:cramped class:satellite={mode === 'satellite'} data-map-status={status.state} bind:this={wrap}
+<div class="map-wrap" class:collapsed class:stacked class:tight class:pin-foot={pinFoot} class:cramped class:satellite={mode === 'satellite'} data-map-status={status.state} bind:this={wrap}
   style="{sheetH ? `--sheet-h:${sheetH}px;` : ''}{stackTop ? `--stack-top:${stackTop}px;` : ''}">
-  <CampusMap bind:this={map} buildings={app.buildings} selected={code} {mode} {fit} {obstacles} onselect={(b, button) => choose(b, button)} onstatus={s => (status = s)} />
+  <CampusMap bind:this={map} buildings={app.buildings} selected={code} {mode} compact={!isWide} {fit} {obstacles} onselect={(b, button) => choose(b, button)} onstatus={s => (status = s)} />
 
   <div class="float top" bind:this={topFloat}>
     <div class="bar card">
@@ -258,10 +281,11 @@
       {#if !isWide}<div class="modes inline">{@render modes()}</div>{/if}
     </div>
     <!-- Only while the sheet is open: a folded sheet holds nothing Tab could reach and scroll to. -->
-    {#if problem && !isWide && !collapsed}<div class="sheet-note">{@render mapStatus()}</div>{/if}
+    {#if problem && !isWide && !collapsed && !tight}<div class="sheet-note">{@render mapStatus()}</div>{/if}
 
     {#if code}
       <section class="building" aria-label="{summary?.building_metadata?.name || code}" in:fly={{ x: 28, duration: motion(260), easing: cubicOut }}>
+        {@render tightNote()}
         <header class="b-head">
           <button type="button" class="icon-btn back" aria-label="Back to all buildings" onclick={back}><Icon name="back" size={20} /></button>
           <div class="b-ident">
@@ -312,6 +336,7 @@
       </section>
     {:else}
       <section class="buildings" aria-label="Building list" in:fly={{ x: -28, duration: motion(260), easing: cubicOut }}>
+        {@render tightNote()}
         <header class="l-head">
           <h2 tabindex="-1">Buildings</h2>
           <span class="totals muted"><strong class="num">{app.shown ? totals.free : '–'}</strong> of {app.shown ? totals.all : '–'} rooms free</span>
@@ -412,7 +437,12 @@
   /* Credits wrap rather than run under the zoom buttons on narrow screens. */
   .map-wrap :global(.maplibregl-ctrl-bottom-right .maplibregl-ctrl-attrib) { max-width: calc(100vw - 64px); }
   .collapsed :global(.maplibregl-ctrl-bottom-left), .collapsed :global(.maplibregl-ctrl-bottom-right) { bottom: 44px; }
-  .cramped:not(.collapsed) :global(.maplibregl-ctrl-bottom-left), .cramped:not(.collapsed) :global(.maplibregl-ctrl-bottom-right) { visibility: hidden; }
+  /* The open sheet leaves no map to speak of: the map itself (imagery, pills),
+     its zoom and its credits wait together for the sheet to fold, so imagery is
+     never on screen without its credits. */
+  .cramped:not(.collapsed) :global(.maplibregl-ctrl-bottom-left), .cramped:not(.collapsed) :global(.maplibregl-ctrl-bottom-right),
+  .cramped:not(.collapsed) :global(.maplibregl-canvas-container) { visibility: hidden; }
+  .cramped:not(.collapsed) { background: var(--surface-2); }
   /* Handle in the middle column, the style switch in the right one: separate hit areas. */
   .sheet-top { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; flex: none; min-height: 30px; padding: 4px 10px 0; }
   .handle { grid-column: 2; display: grid; place-items: center; width: 52px; height: 28px; border: 0; background: transparent; padding: 0; }
@@ -423,14 +453,13 @@
   .collapsed .panel > section { visibility: hidden; }
   .panel > section { display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-  /* Short phones: one scroll for the whole sheet, the handle row pinned on top. */
-  .tight .panel { overflow-y: auto; overscroll-behavior: contain; scroll-padding-top: 40px; }
-  .tight .panel > section { flex: none; min-height: auto; }
-  .tight .panel .scroll { flex: none; overflow: visible; }
-  .tight .sheet-top { position: sticky; top: 0; z-index: 1; background: var(--surface); padding-bottom: 4px; }
-  .tight .b-foot { position: sticky; bottom: 0; z-index: 1; background: var(--surface); }
-  .tight .panel:has(> .building) { scroll-padding-bottom: 72px; }
-  .collapsed.tight .panel { overflow: hidden; }
+  /* Short sheets: header, controls and list scroll as one. */
+  /* The section scrolls, not the panel: a scrolling panel over the map's canvas
+     left part of the map undrawn in Chrome. The handle row stays above it. */
+  .tight .panel > section { overflow-y: auto; overscroll-behavior: contain; }
+  .tight .panel .scroll { flex: none; min-height: auto; overflow: visible; }
+  .pin-foot .b-foot { position: sticky; bottom: 0; z-index: 1; background: var(--surface); }
+  .pin-foot .panel > .building { scroll-padding-bottom: 72px; }
 
   .l-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 2px 16px 8px; }
   .l-head h2 { font-size: 19px; font-weight: 800; letter-spacing: -0.02em; }
@@ -498,6 +527,21 @@
   .cta { width: 100%; min-height: 42px; border-radius: 10px; background: var(--cta); border-color: var(--cta); color: var(--on-cta); font-size: 14px; }
 
   @media (max-width: 899px) {
+    /* Phones: text sized for reading at arm's length. */
+    .l-head h2, .b-ident h2 { font-size: 21px; }
+    .totals { font-size: 14px; }
+    .b-row { min-height: 64px; gap: 14px; }
+    .code { font-size: 15px; }
+    .name { font-size: 16px; }
+    .n { font-size: 18px; }
+    .of { font-size: 13px; }
+    .f-title { font-size: 16px; }
+    .f-sub { font-size: 13px; }
+    .check { font-size: 15px; }
+    .num-room { font-size: 16px; }
+    .meta, .until { font-size: 14px; }
+    .spans button { font-size: 14px; min-height: 36px; }
+    .modes.inline button { min-height: 32px; padding: 0 10px; font-size: 13px; }
     /* The bar stops above the sheet; long notices on a short screen scroll in it. */
     .top { max-height: calc(100% - var(--sheet-h, 52%) - 20px); overflow-y: auto; overscroll-behavior: contain; }
     .collapsed .top { max-height: calc(100% - 136px); } /* clear of the zoom buttons above the folded sheet */

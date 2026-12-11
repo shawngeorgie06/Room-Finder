@@ -65,7 +65,7 @@ def test_precache_includes_the_built_entry_map_chunks_and_room_building_query():
     # The map bundle is lazy and stays out of the install: its tiles are
     # third-party and never cached, so offline the app is its lists.
     assert 'maplibre' not in precache
-    assert 'openfreemap' not in precache and 'nationalmap' not in precache
+    assert 'openfreemap' not in precache and 'nationalmap' not in precache and 'arcgis' not in precache and 'maps.nj.gov' not in precache
     assert 'leaflet' not in precache
     home_query = re.search(r'const HOME_QUERY\s*=\s*new Set\(\[([\s\S]*?)\]\)', source).group(1)
     assert "'roomBuilding'" in home_query
