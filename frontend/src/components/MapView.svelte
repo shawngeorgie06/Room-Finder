@@ -26,6 +26,7 @@
   let collapsed = $state(false); // phones: the sheet folded down to show the whole map
   let wrap = $state(), topFloat = $state();
   let sheetH = $state(0); // phones: the sheet's height, bounded so the map keeps room for its controls
+  let stacked = $state(false), stackTop = $state(0); // narrow desktop: the bar spans the map, the panel sits below
   const problem = $derived(!['ready', 'loading'].includes(status.state));
   const span = $derived(currentSpan());
   // A quick-filter error shows only while its query is the one on screen.
@@ -56,6 +57,10 @@
   // Phones: the sheet takes about half the map but always leaves the bar,
   // its warnings and the zoom buttons a clear band above it.
   function measure() {
+    // Desktop with a narrow map area (a small window beside the sidebar): the
+    // bar would be squeezed beside the panel, so it takes the full width instead.
+    stacked = !!wrap && wide() && wrap.clientWidth < 1000;
+    stackTop = stacked && topFloat ? topFloat.offsetHeight + 28 : 0;
     if (!wrap || wide()) { sheetH = 0; return; }
     const H = wrap.clientHeight;
     const used = topFloat ? topFloat.getBoundingClientRect().bottom - wrap.getBoundingClientRect().top : 80;
@@ -171,7 +176,8 @@
 {/snippet}
 
 <h1 class="sr-only">Campus</h1>
-<div class="map-wrap" class:collapsed class:satellite={mode === 'satellite'} data-map-status={status.state} bind:this={wrap} style={sheetH ? `--sheet-h:${sheetH}px` : ''}>
+<div class="map-wrap" class:collapsed class:stacked class:satellite={mode === 'satellite'} data-map-status={status.state} bind:this={wrap}
+  style="{sheetH ? `--sheet-h:${sheetH}px;` : ''}{stackTop ? `--stack-top:${stackTop}px;` : ''}">
   <CampusMap bind:this={map} buildings={app.buildings} selected={code} {mode} {fit} onselect={(b, button) => choose(b, button)} onstatus={s => (status = s)} />
 
   <div class="float top" bind:this={topFloat}>
@@ -185,10 +191,9 @@
       </div>
     </div>
     {#if spanError}<p class="card note" role="alert" transition:fade={{ duration: motion(150) }}>{spanError}</p>{/if}
+    {#if isWide}<div class="modes card">{@render modes()}</div>{/if}
     {#if problem && isWide}{@render mapStatus()}{/if}
   </div>
-
-  {#if isWide}<div class="modes card">{@render modes()}</div>{/if}
 
   <div class="card panel" bind:this={panel}>
     <div class="sheet-top">
@@ -212,24 +217,24 @@
           <span class="open mono">{open.length} open</span>
         </header>
 
-        <div class="hours">
-          <p class="h-label"><span>Rooms in use by hour (8a–9p)</span>{#if Number.isFinite(nowHour)}<span class="mono">{parts.lead === 'Now' ? 'Now' : 'At'}: {hourWord(nowHour)}</span>{/if}</p>
-          {#if hours.length}
-            <div class="bars" aria-hidden="true">
-              {#each hours as x (x.h)}
-                <span class="bar-h" class:now={x.h === nowHour} style="--l:{heat.total_rooms ? x.n / heat.total_rooms : 0}" title="{hourWord(x.h)}: {x.n} of {heat.total_rooms} rooms in use"></span>
-              {/each}
-            </div>
-            <details class="counts">
-              <summary>Hourly counts</summary>
-              <ul>{#each hours as x (x.h)}<li><span class="mono">{hourWord(x.h)}</span> {x.n} of {heat.total_rooms} in use</li>{/each}</ul>
-            </details>
-          {:else}
-            <p class="faint h-wait">{app.data.busy ? 'Loading the day…' : 'Hourly use unavailable.'}</p>
-          {/if}
-        </div>
-
+        <!-- One scroll region for the day and the rooms, so the footer button always stays in reach. -->
         <div class="scroll">
+          <div class="hours">
+            <p class="h-label"><span>Rooms in use by hour (8a–9p)</span>{#if Number.isFinite(nowHour)}<span class="mono">{parts.lead === 'Now' ? 'Now' : 'At'}: {hourWord(nowHour)}</span>{/if}</p>
+            {#if hours.length}
+              <div class="bars" aria-hidden="true">
+                {#each hours as x (x.h)}
+                  <span class="bar-h" class:now={x.h === nowHour} style="--l:{heat.total_rooms ? x.n / heat.total_rooms : 0}" title="{hourWord(x.h)}: {x.n} of {heat.total_rooms} rooms in use"></span>
+                {/each}
+              </div>
+              <details class="counts">
+                <summary>Hourly counts</summary>
+                <ul>{#each hours as x (x.h)}<li><span class="mono">{hourWord(x.h)}</span> {x.n} of {heat.total_rooms} in use</li>{/each}</ul>
+              </details>
+            {:else}
+              <p class="faint h-wait">{app.data.busy ? 'Loading the day…' : 'Hourly use unavailable.'}</p>
+            {/if}
+          </div>
           {#if open.length}
             <ul class="b-rooms">
               {#each open.slice(0, 6) as r (r.room)}
@@ -310,7 +315,8 @@
   .float { position: absolute; z-index: 1001; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; pointer-events: none; }
   .float > * { pointer-events: auto; }
   .float > .note { flex-basis: 100%; }
-  .modes { position: absolute; z-index: 1001; top: 16px; right: 16px; padding: 4px; }
+  /* Desktop: beside the bar while they fit, on a row of their own when not. */
+  .modes { margin-left: auto; padding: 4px; }
   .mode-buttons { display: flex; gap: 2px; }
   .modes.inline { position: static; padding: 0; margin-left: auto; }
   .modes.inline button { min-height: 30px; padding: 0 10px; font-size: 12px; }
@@ -429,7 +435,10 @@
   }
   @media (min-width: 900px) {
     .map-wrap { height: 100dvh; }
-    .top { top: 16px; left: 376px; right: auto; max-width: calc(100% - 392px - 190px); }
+    .top { top: 16px; left: 376px; right: 16px; }
+    .bar { flex: 0 1 auto; min-width: 0; }
+    .stacked .top { left: 16px; }
+    .stacked .panel { top: var(--stack-top, 84px); max-height: calc(100% - var(--stack-top, 84px) - 16px); }
     .panel { left: 16px; right: auto; top: 16px; bottom: auto; width: 344px; height: auto; max-height: calc(100% - 32px); border-radius: 14px; border-bottom: 1px solid var(--line); }
     .sheet-top { display: none; }
     .collapsed .panel > section { visibility: visible; }

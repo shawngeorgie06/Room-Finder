@@ -239,7 +239,21 @@ const vectorStyle = tiles => async route => {
   if (url.includes('/test-tiles/')) return tiles(route);
   return route.fulfill({ json: VECTOR_STYLE });
 };
-const emptyTile = route => route.fulfill({ status: 200, contentType: 'application/x-protobuf', body: Buffer.alloc(0) });
+// A real Mapbox Vector Tile: one "building" layer holding one square, encoded by hand.
+function vectorTile() {
+  const varint = n => { const out = []; while (n > 127) { out.push((n & 127) | 128); n >>>= 7; } out.push(n); return out; };
+  const field = (num, type) => varint((num << 3) | type);
+  const bytes = (num, data) => [...field(num, 2), ...varint(data.length), ...data];
+  const zig = n => (n << 1) ^ (n >> 31);
+  const geometry = [9, zig(512), zig(512), 26, zig(3072), zig(0), zig(0), zig(3072), zig(-3072), zig(0), 15];
+  const packed = geometry.flatMap(varint);
+  const feature = [...field(1, 0), ...varint(1), ...field(3, 0), ...varint(3), ...bytes(4, packed)];
+  const layer = [...field(15, 0), ...varint(2), ...bytes(1, [...Buffer.from('building')]), ...bytes(2, feature), ...field(5, 0), ...varint(4096)];
+  return Buffer.from(bytes(3, layer));
+}
+const TILE = vectorTile();
+const emptyTile = route => route.fulfill({ status: 200, contentType: 'application/x-protobuf', body: TILE });
+const missingTile = route => route.fulfill({ status: 404, body: 'Not found' });
 const deniedTile = route => route.fulfill({ status: 403, body: 'Denied' });
 const state = page => page.locator('[data-map-state]');
 
@@ -322,17 +336,22 @@ test.describe('campus map loading', () => {
     expect(await where()).toEqual(before);
   });
 
-  test('satellite view: public-domain imagery, its own credit, remembered on this device', async ({ page, appURL }) => {
+  test('satellite view: New Jersey 1 ft imagery over USGS, its own credits, remembered on this device', async ({ page, appURL }) => {
     await page.route(STYLES, style);
-    let imagery = 0;
-    await page.route('https://basemap.nationalmap.gov/**', route => { imagery++; return route.fulfill({ contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64') }); });
+    const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
+    let imagery = 0, state = 0;
+    // New Jersey's 1 ft photos for the campus, USGS underneath for elsewhere.
+    await page.route('https://maps.nj.gov/**', route => { state++; return route.fulfill({ contentType: 'image/png', body: PIXEL }); });
+    await page.route('https://basemap.nationalmap.gov/**', route => { imagery++; return route.fulfill({ contentType: 'image/png', body: PIXEL }); });
     await page.goto(appURL);
     await ready(page);
     const modes = page.getByRole('group', { name: 'Map style' });
     await modes.getByRole('button', { name: 'Satellite' }).click();
     await expect(modes.getByRole('button', { name: 'Satellite' })).toHaveAttribute('aria-pressed', 'true');
     await ready(page);
+    expect(state).toBeGreaterThan(0);
     expect(imagery).toBeGreaterThan(0);
+    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('NJ Office of GIS');
     await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('USGS');
     await expect(page.locator('.maplibregl-ctrl-attrib')).not.toContainText('OpenFreeMap');
     await expect(pill(page, 'CKB · 2')).toBeVisible();
@@ -344,16 +363,60 @@ test.describe('campus map loading', () => {
   });
 
   test('pills follow a filter change even while tiles are still loading', async ({ page, appURL }) => {
-    let hold = false, release;
+    let hold = false, release, heldRequests = 0;
     const held = new Promise(resolve => { release = resolve; });
-    await page.route(STYLES, vectorStyle(async route => { if (hold) await held; return emptyTile(route); }));
+    await page.route(STYLES, vectorStyle(async route => { if (hold) { heldRequests++; await held; } return emptyTile(route); }));
     await page.goto(appURL);
     await ready(page);
     hold = true;
     await page.locator('.maplibregl-ctrl-zoom-in').click(); // new tiles, held
+    await expect.poll(() => heldRequests).toBeGreaterThan(0);
     await page.getByRole('group', { name: 'Free for' }).getByRole('button', { name: 'All day' }).click();
     await expect(pill(page, 'CKB · 0')).toBeVisible();
+    // A theme change with tiles still held restyles the same map element.
+    const element = await page.locator('.maplibregl-map').elementHandle();
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect(pill(page, 'CKB · 0')).toBeVisible();
+    expect(await element.evaluate(el => el.isConnected)).toBe(true);
     release();
+  });
+
+  test('a basemap whose every tile is missing is a failure, not ready', async ({ page, appURL }) => {
+    await page.route(STYLES, vectorStyle(missingTile));
+    await page.goto(appURL);
+    await expect(state(page)).toHaveAttribute('data-map-state', 'base-error');
+    await page.locator('.maplibregl-ctrl-zoom-in').click(); // a repaint must not turn it ready
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 800)));
+    await expect(page.locator('.map-wrap')).toHaveAttribute('data-map-status', 'base-error');
+    await expect(pill(page, 'CKB · 2')).toBeVisible();
+  });
+
+  test('a stalled first satellite load keeps every pill, times out, and Retry recovers', async ({ page, appURL }) => {
+    await page.addInitScript(() => { window.__rfMapTimeoutMs = 1500; try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
+    let stall = true;
+    const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
+    for (const host of ['https://maps.nj.gov/**', 'https://basemap.nationalmap.gov/**']) {
+      await page.route(host, async route => { if (stall) return; return route.fulfill({ contentType: 'image/png', body: PIXEL }); });
+    }
+    await page.goto(appURL);
+    await expect(state(page)).toHaveAttribute('data-map-state', 'timeout');
+    await expect(pill(page, 'CKB · 2')).toBeVisible();
+    expect(await page.locator('.map-label').count()).toBeGreaterThanOrEqual(3);
+    stall = false;
+    await page.evaluate(() => { window.__rfMapTimeoutMs = 12000; });
+    await state(page).getByRole('button', { name: 'Retry map' }).click();
+    await ready(page);
+  });
+
+  test('pill animations never move a pill off its building', async ({ page, appURL }) => {
+    await page.route(STYLES, style);
+    await page.goto(appURL);
+    // Mid entrance animation and mid bump, the button keeps MapLibre's own transform.
+    const check = () => page.locator('.map-label').evaluateAll(els => els.every(el => getComputedStyle(el).transform !== 'none' && !el.getAnimations().length));
+    expect(await check()).toBe(true);
+    await page.getByRole('group', { name: 'Free for' }).getByRole('button', { name: 'All day' }).click();
+    await expect(pill(page, 'CKB · 0')).toBeVisible();
+    expect(await check()).toBe(true);
   });
 });
 
@@ -399,6 +462,56 @@ test.describe('quick filters near midnight', () => {
 });
 
 test.describe('campus map details', () => {
+  test('tapping the same quick filter twice sends one request', async ({ page, appURL }) => {
+    await page.route(STYLES, style);
+    await page.goto(appURL);
+    await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+    const asked = [];
+    page.on('request', r => { const u = new URL(r.url()); if (u.pathname === '/api/rooms/all' && u.searchParams.get('until')) asked.push(u.search); });
+    const allDay = page.getByRole('group', { name: 'Free for' }).getByRole('button', { name: 'All day' });
+    await allDay.click();
+    await allDay.click();
+    await expect(pill(page, 'CKB · 0')).toBeVisible();
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)));
+    expect(asked.length).toBe(1);
+  });
+
+  test('at the 900px breakpoint the time bar keeps its width and the style switch wraps', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 900, height: 768 });
+    await page.route(STYLES, style);
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme });
+      await page.goto(appURL);
+      const bar = await page.locator('.bar').boundingBox();
+      expect(bar.width).toBeGreaterThan(300);
+      // Every quick filter sits inside the bar.
+      for (const b of await page.getByRole('group', { name: 'Free for' }).getByRole('button').all()) {
+        const r = await b.boundingBox();
+        expect(r.x + r.width).toBeLessThanOrEqual(bar.x + bar.width + 0.5);
+        expect(r.y + r.height).toBeLessThanOrEqual(bar.y + bar.height + 0.5);
+      }
+      const modes = await page.getByRole('group', { name: 'Map style' }).boundingBox();
+      expect(modes.x + modes.width).toBeLessThanOrEqual(900);
+    }
+  });
+
+  test('opening the hourly counts at 320px keeps the card button reachable', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.route(STYLES, style);
+    await page.goto(appURL);
+    await ready(page);
+    await pill(page, 'CKB · 2').click();
+    const card = page.locator('section.building');
+    await card.locator('details.counts summary').click();
+    await expect(card.locator('details.counts li').first()).toBeVisible();
+    const cta = card.getByRole('button', { name: /^All .* in CKB$/ });
+    expect(await cta.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return el === top || el.contains(top);
+    })).toBe(true);
+  });
+
   test('a quick-filter error clears when the filters change another way', async ({ page, appURL }) => {
     await page.route(STYLES, style);
     await page.goto(appURL + '?day=Monday&at=23:30');

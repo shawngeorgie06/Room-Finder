@@ -6,8 +6,9 @@
 //
 // OpenFreeMap: free, no API key, no registration (https://openfreemap.org).
 // Data © OpenMapTiles © OpenStreetMap contributors; credited in the map, with
-// the style licences on /credits. Satellite view is USGS orthoimagery: a U.S.
-// government work in the public domain, sharp to about zoom 16 here.
+// the style licences on /credits. Satellite view is New Jersey's 2020
+// orthophotography (1 ft per pixel, NJ Office of GIS), sharp to rooftop level,
+// over USGS orthoimagery (public domain) for anything outside the state.
 
 export const STYLE_URL = { light: 'https://tiles.openfreemap.org/styles/positron', dark: 'https://tiles.openfreemap.org/styles/dark' };
 
@@ -62,18 +63,30 @@ export function quietStyle(style, theme = 'light') {
   return { ...rest, sources, layers };
 }
 
-export const SATELLITE_TILES = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}';
-const SATELLITE_CREDIT = '<a href="https://www.usgs.gov/programs/national-geospatial-program/national-map" target="_blank" rel="noopener">Imagery: USGS The National Map</a>';
+export const NJ_TILES = 'https://maps.nj.gov/arcgis/rest/services/Basemap/Orthos_Natural_2020_NJ_WM/MapServer/tile/{z}/{y}/{x}';
+export const USGS_TILES = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}';
+const NJ_CREDIT = '<a href="https://njgin.nj.gov/" target="_blank" rel="noopener">Imagery: NJ Office of GIS, 2020</a>';
+const USGS_CREDIT = '<a href="https://www.usgs.gov/programs/national-geospatial-program/national-map" target="_blank" rel="noopener">USDA, USGS The National Map</a>';
+// Of the photo layers, the imagery that counts for "ready": the state's.
+export const SATELLITE_PRIMARY = 'nj';
 
 /** Aerial photography under the pills, a touch dimmed in dark mode. */
-export const satelliteStyle = theme => ({
-  version: 8,
-  sources: { imagery: { type: 'raster', tiles: [SATELLITE_TILES], tileSize: 256, maxzoom: 16, attribution: SATELLITE_CREDIT } },
-  layers: [
-    { id: 'background', type: 'background', paint: { 'background-color': theme === 'dark' ? '#101113' : '#d9d6cf' } },
-    { id: 'imagery', type: 'raster', source: 'imagery', paint: theme === 'dark' ? { 'raster-brightness-max': 0.72, 'raster-saturation': -0.15 } : { 'raster-saturation': -0.05 } },
-  ],
-});
+export const satelliteStyle = theme => {
+  const paint = theme === 'dark' ? { 'raster-brightness-max': 0.78, 'raster-saturation': -0.1 } : { 'raster-contrast': 0.05 };
+  return {
+    version: 8,
+    sources: {
+      // NJ's 2020 orthophotos: 1 ft pixels, cached in Web Mercator to zoom 20.
+      nj: { type: 'raster', tiles: [NJ_TILES], tileSize: 256, minzoom: 8, maxzoom: 20, bounds: [-75.6, 38.9, -73.88, 41.36], attribution: NJ_CREDIT },
+      usgs: { type: 'raster', tiles: [USGS_TILES], tileSize: 256, maxzoom: 16, attribution: USGS_CREDIT },
+    },
+    layers: [
+      { id: 'background', type: 'background', paint: { 'background-color': theme === 'dark' ? '#101113' : '#d9d6cf' } },
+      { id: 'usgs', type: 'raster', source: 'usgs', paint },
+      { id: 'nj', type: 'raster', source: 'nj', paint: { ...paint, 'raster-fade-duration': 200 } },
+    ],
+  };
+};
 
 /** Used when the real style cannot load: a plain ground, so the pills still sit in place. */
 export const blankStyle = theme => ({ version: 8, sources: {}, layers: [{ id: 'background', type: 'background', paint: { 'background-color': TINTS[theme]?.background || TINTS.light.background } }] });

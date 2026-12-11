@@ -532,6 +532,16 @@ export function createStore({ request, engine, now = () => Date.now(),
     },
     /** Refresh, Retry, the timer, a visibility change: always network-only. */
     refresh() { return run(); },
+    /**
+     * Put back a query the app chose, not the user (undoing a rejected quick
+     * filter): network-only like a refresh (invariant 1), and only if the target
+     * is still the one being undone (`expected`), so a newer choice always wins.
+     */
+    restore(query, expected) {
+      if (queryKey(state.target.query) !== expected) return Promise.resolve();
+      set({ target: { ...state.target, query } });
+      return run();
+    },
     goOffline() {
       gen.begin('offline'); // invariant 2: nothing in flight may land now
       set({ offline: true, provisional: null, busy: false, phase: TERMINAL.has(state.phase) ? state.phase : 'offline' });

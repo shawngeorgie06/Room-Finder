@@ -44,11 +44,16 @@
       let m = byCode.get(b.building);
       byCode.delete(b.building);
       if (!m) {
+        // The button is MapLibre's to position (its transform); the face inside
+        // carries the look and every animation, so the two never fight.
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'map-label';
         button.dataset.code = b.building;
-        m = { button, code: b.building, building: b };
+        const face = document.createElement('span');
+        face.className = 'face';
+        button.append(face);
+        m = { button, face, code: b.building, building: b };
         button.addEventListener('click', event => { event.stopPropagation(); onselect(m.building, button); });
         m.marker = new maplibre.Marker({ element: button, anchor: 'center' }).setLngLat(at).addTo(map);
       } else m.marker.setLngLat(at);
@@ -58,11 +63,11 @@
       m.free = freeCount(b);
       m.button.dataset.band = buildingBand(b).kind;
       const text = `${b.building} · ${m.free}`;
-      if (m.button.textContent !== text) m.button.textContent = text;
+      if (m.face.textContent !== text) m.face.textContent = text;
       if (changed && !reduced()) { // a count that moved gives a small nudge
-        m.button.classList.remove('bump');
-        void m.button.offsetWidth;
-        m.button.classList.add('bump');
+        m.face.classList.remove('bump');
+        void m.face.offsetWidth;
+        m.face.classList.add('bump');
       }
       // Led by the code, so it is told apart from the list row (named by the building).
       m.button.setAttribute('aria-label', `${b.building} on the map: ${m.free} of ${b.total_rooms} rooms free`);
@@ -150,7 +155,7 @@
       clearTimeout(attempt.timer);
       report(state);
     };
-    attempt.timer = setTimeout(() => { attempt.controller.abort(); settle('timeout'); }, timeoutMs());
+    attempt.timer = setTimeout(() => { settle('timeout'); attempt.controller.abort(); }, timeoutMs());
 
     let lib;
     try { lib = maplibre ?? await loadMapLibre(); }
@@ -172,20 +177,37 @@
     if (credits) map.removeControl(credits);
     credits = new lib.AttributionControl({ compact: false, customAttribution: ATTRIBUTION[mode === 'satellite' ? 'satellite' : 'map'] });
     map.addControl(credits, 'bottom-right');
-    if (!style) { map.setStyle(blankStyle(theme)); settle(attempt.settled ? lastState : 'base-error'); return; }
+    if (!style) { map.setStyle(blankStyle(theme)); attempt.cleanup?.(); settle(attempt.settled ? lastState : 'base-error'); return; }
 
-    map.setStyle(style, { diff: false });
-    // Ready only once this style's tiles have all loaded, with no error on the way.
+    // Ready only once this style's tiles have all loaded, with no error on the
+    // way, and at least one of them with something to draw: MapLibre counts a
+    // 404 tile as loaded but empty (and stays quiet, to fall back to a parent),
+    // so an all-missing basemap would otherwise look ready. Over campus every
+    // real vector tile has buildings; a raster tile counts once it has an image. A style without tile sources (a plain
+    // ground) needs none. The listeners go on before the style, so a quick one is not missed.
+    const tiled = Object.values(style.sources || {}).some(s => s.type === 'vector' || s.type === 'raster');
+    let tilesWithData = 0;
+    const kinds = Object.fromEntries(Object.entries(style.sources || {}).map(([id, src]) => [id, src.type]));
+    const drawable = e => (kinds[e.sourceId] === 'vector' ? Object.keys(e.tile.buckets || {}).length > 0 : kinds[e.sourceId] === 'raster');
+    const onData = e => { if (live() && e.tile && e.tile.state === 'loaded' && drawable(e)) tilesWithData++; };
     const onError = () => { if (live()) { attempt.errored = true; settle('base-error'); } };
     const onIdle = () => {
-      if (!live() || attempt.settled) return;
-      if (!attempt.errored && map.isStyleLoaded() && map.areTilesLoaded()) settle('ready');
+      if (!live() || attempt.settled || !attempt.styled) return;
+      if (attempt.errored || !map.isStyleLoaded() || !map.areTilesLoaded()) return;
+      settle(!tiled || tilesWithData > 0 ? 'ready' : 'base-error');
     };
+    map.on('sourcedata', onData);
     map.on('error', onError);
     map.on('idle', onIdle);
-    attempt.cleanup = () => { map?.off('error', onError); map?.off('idle', onIdle); };
-    const prev = attempt.controller.signal;
-    prev.addEventListener('abort', () => attempt.cleanup?.(), { once: true });
+    attempt.cleanup = () => { map?.off('sourcedata', onData); map?.off('error', onError); map?.off('idle', onIdle); };
+    // A timed-out style is undone: back to the plain ground, pills in place.
+    attempt.controller.signal.addEventListener('abort', () => {
+      if (live() && lastState === 'timeout') { attempt.cleanup?.(); map?.setStyle(blankStyle(theme)); }
+    }, { once: true });
+    map.setStyle(style, { diff: false });
+    attempt.styled = true;
+    map.once('styledata', () => map?.triggerRepaint()); // an idle event follows the new style's first frame
+    attempt.controller.signal.addEventListener('abort', () => attempt.cleanup?.(), { once: true });
   }
 
   function create(lib, theme) {
@@ -201,8 +223,10 @@
 
     map.on('moveend', declutter);
     map.on('resize', declutter);
-    // A gentle settle onto the campus on first show; instant with reduced motion.
-    map.once('load', () => { draw(); if (!fitted) refit(true); });
+    // Pills and camera do not wait for any provider: they are there from the
+    // first frame, whatever the basemap does (stalls, fails, switches).
+    draw();
+    if (!fitted && buildings.length) refit(false);
     return true;
   }
 
@@ -225,7 +249,7 @@
     };
   });
 
-  $effect(() => { buildings; if (map) { draw(); if (!fitted && map.loaded()) refit(false); } });
+  $effect(() => { buildings; if (map) { draw(); if (!fitted && buildings.length) refit(false); } });
   $effect(() => { mark(selected); });
   let shownMode = null; // the style on screen; set on first run, a later change restyles
   $effect(() => { const next = mode; if (shownMode !== null && next !== shownMode && map) load(); shownMode = next; });

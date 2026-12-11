@@ -176,10 +176,14 @@ export function setSpan(id) {
   if (start !== null && base.until && toMinutes(base.until) <= start) {
     return spanFail(`It's already ${clockFromHHMM(startAt)}, so there's nothing left of the day to filter by.`);
   }
+  const key = queryKey(normalizeQuery(base));
+  app.spanError = '';
+  if (key === queryKey(prev)) return ''; // the filter already on screen: nothing to send
+  // Undoing a rejection goes back to the last answer the server confirmed.
+  const confirmed = store.state.confirmed?.query ?? prev;
   const error = applyQuery(base);
   if (error) return spanFail(error);
-  app.spanError = '';
-  pendingSpan = { prev, key: queryKey(normalizeQuery(base)) };
+  pendingSpan = { prev: confirmed, key };
   return '';
 }
 
@@ -189,7 +193,8 @@ store.subscribe(state => {
   pendingSpan = null;
   if (TERMINAL.has(state.phase) && queryKey(state.target.query) === span.key) {
     queueMicrotask(() => { // outside the store's own notification
-      store.setTarget({ query: span.prev });
+      if (queryKey(store.state.target.query) !== span.key) return; // a newer choice since
+      store.restore(span.prev, span.key);
       spanFail('That filter has run out for today, so the previous one is back.', span.prev);
     });
   }
