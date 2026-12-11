@@ -28,6 +28,7 @@
   let failed = $state(false);
   // Tests may shorten the watchdog (window.__rfMapTimeoutMs); people get 12 s.
   const timeoutMs = () => (Number.isFinite(globalThis.__rfMapTimeoutMs) ? globalThis.__rfMapTimeoutMs : 12000);
+  const CREDIT_ROOM = 36;
   const dark = () => !!globalThis.matchMedia?.('(prefers-color-scheme: dark)').matches;
   const reduced = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
@@ -145,8 +146,9 @@
   /** Padding that always leaves a usable window, however small the screen. */
   function padding() {
     const p = { top: 24, right: 24, bottom: 24, left: 24, ...fit() };
-    // Room for the credits, which wrap onto two or three lines on a phone.
-    p.bottom += container?.querySelector('.maplibregl-ctrl-bottom-right')?.offsetHeight || 0;
+    // Room for the credits, the same for every fit (the plain ground's one line
+    // and a provider's two must not frame the campus differently).
+    p.bottom += CREDIT_ROOM;
     const w = container?.clientWidth || 0, h = container?.clientHeight || 0;
     const squeeze = (a, b, room) => { const over = a + b - room; return over > 0 ? [a - over * a / (a + b), b - over * b / (a + b)] : [a, b]; };
     [p.top, p.bottom] = squeeze(p.top, p.bottom, Math.max(0, h - 60));
@@ -188,7 +190,9 @@
     // with some imagery drawn (one provider answered), keep it and say it is partial.
     attempt.tiles = 0;
     attempt.theme = dark() ? 'dark' : 'light';
-    attempt.timer = setTimeout(() => {
+    const watchdog = () => {
+      if (!live() || (attempt.settled && !attempt.partial)) return;
+      clearTimeout(attempt.timer);
       // Some imagery drawn: keep it, say it is partial, and keep listening so a
       // slow provider that catches up still brings the map to ready.
       if (attempt.tiles > 0) { settle('partial'); attempt.partial = true; return; }
@@ -197,7 +201,10 @@
       // Nothing drawn: whatever was showing (even the previous view's imagery)
       // gives way to the plain ground and its credits, pills in place.
       if (live() && map) { attempt.cleanup?.(); map.setStyle(blankStyle(attempt.theme)); setCredits('blank'); }
-    }, timeoutMs());
+    };
+    attempt.timer = setTimeout(watchdog, timeoutMs());
+    // Tests can fire the watchdog at a chosen moment instead of racing a timer.
+    if (globalThis.__rfMapTestHooks) globalThis.__rfMapFireWatchdog = watchdog;
 
     let lib;
     try { lib = maplibre ?? await loadMapLibre(); }

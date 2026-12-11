@@ -1,4 +1,7 @@
-const { test, expect } = require('./fixtures');
+const { test, expect: baseExpect } = require('./fixtures');
+// Map readiness waits on tiles, a worker and WebGL; under a loaded suite that
+// can take longer than the default 5 s, so map assertions wait up to 12 s.
+const expect = baseExpect.configure({ timeout: 12000 });
 const { buildingPanel } = require('./helpers');
 
 // The Campus tab: the map and the building list together. The basemap style
@@ -435,18 +438,24 @@ test.describe('campus map loading', () => {
     });
   }
 
-  test('a partial satellite load becomes ready once the slow provider catches up', async ({ page, appURL }) => {
-    await page.addInitScript(() => { window.__rfMapTimeoutMs = 2000; try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
+  test('a partial satellite load becomes ready once the slow provider catches up, and focus moves off Retry', async ({ page, appURL }) => {
+    // The watchdog is fired by the test once the fast provider has drawn, not raced.
+    await page.addInitScript(() => { window.__rfMapTestHooks = true; window.__rfMapTimeoutMs = 600000; try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
     const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
-    let release;
+    let release, usgs = 0;
     const held = new Promise(resolve => { release = resolve; });
     await page.route('https://maps.nj.gov/**', async route => { await held; try { await route.fulfill({ contentType: 'image/png', body: PIXEL }); } catch { /* abandoned */ } });
-    await page.route('https://basemap.nationalmap.gov/**', route => route.fulfill({ contentType: 'image/png', body: PIXEL }));
+    await page.route('https://basemap.nationalmap.gov/**', route => { usgs++; return route.fulfill({ contentType: 'image/png', body: PIXEL }); });
     await page.goto(appURL);
+    await expect.poll(() => usgs).toBeGreaterThan(0);
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 600))); // let a fast tile render
+    await page.evaluate(() => window.__rfMapFireWatchdog());
     await expect(state(page)).toHaveAttribute('data-map-state', 'partial');
+    await state(page).getByRole('button', { name: 'Retry map' }).focus();
     release();
     await ready(page);
     await expect(state(page)).toHaveCount(0);
+    await expect(page.getByRole('group', { name: 'Map style' }).getByRole('button', { name: 'Satellite' })).toBeFocused();
   });
 
   test('a switch to Map that times out drops the satellite imagery and its credits', async ({ page, appURL }) => {
@@ -555,6 +564,51 @@ test.describe('campus map return trip', () => {
     expect(await strayStops(page)).toEqual([]);
     expect(await reachable(page)).toEqual([]);
   });
+
+  test('Back with the pill hidden and its row filtered out lands on the Buildings heading', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route(STYLES, style);
+    await page.goto(appURL);
+    await ready(page);
+    // FMH has no free room, so Hide full (on by default) leaves it out of the list.
+    await expect(page.locator('#buildings-list')).not.toContainText('Faculty Memorial Hall');
+    await pill(page, 'FMH · 0').focus();
+    await page.keyboard.press('Enter');
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 900)));
+    await page.locator('.maplibregl-canvas').focus();
+    for (let i = 0; i < 5; i++) { await page.keyboard.press('ArrowUp'); await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 400))); }
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 600)));
+    await expect(page.locator('.map-label[data-code="FMH"]')).toHaveAttribute('tabindex', '-1');
+    await page.getByRole('button', { name: 'Back to all buildings' }).click();
+    await expect(page.getByRole('heading', { name: 'Buildings' })).toBeFocused();
+  });
+});
+
+// Every building on campus, one room each: a crowded map for the return trip.
+const ALL_BUILDINGS = ['CAB', 'CAMP', 'CKB', 'COLT', 'CTR', 'CULM', 'DHRH', 'ECEC', 'FENS', 'FMH', 'GITC', 'HUD', 'KUPF', 'MALL', 'ME', 'TIER', 'WEC', 'WEST'];
+test.describe('campus map return trip, every building', () => {
+  test.use({ fixtureSchedule: [ALL_BUILDINGS.map((building, i) => ({ building, room: String(100 + i), days: [0], time_start: '09:00', time_end: '10:00', capacity: 30, course: `T ${i}`, title: 'x', instructor: 'y', term: 202690 })), { option: true }] });
+  for (const [width, height] of [[320, 568], [390, 844]]) for (const mode of ['map', 'satellite']) {
+    test(`at ${width}px (${mode}) Back shows exactly the pills shown before`, async ({ page, appURL }) => {
+      await page.setViewportSize({ width, height });
+      await page.addInitScript(m => { try { localStorage.setItem('rf_map_mode', m); } catch {} }, mode);
+      await page.route(STYLES, style);
+      await satelliteRoutes(page);
+      await page.goto(appURL);
+      await ready(page);
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 900)));
+      const before = await shownPills(page);
+      expect(before.length).toBeGreaterThan(1);
+      const first = page.locator(`.map-label[data-code="${before[0]}"]`);
+      await first.focus();
+      await page.keyboard.press('Enter');
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 900)));
+      await page.getByRole('button', { name: 'Back to all buildings' }).click();
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 1100)));
+      expect(await shownPills(page)).toEqual(before);
+      expect(await reachable(page)).toEqual([]);
+    });
+  }
 });
 
 test.describe('campus map at 320px', () => {

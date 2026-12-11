@@ -163,10 +163,21 @@
     map?.refit(true);
     // Back to the pill or row that opened it; a hidden or removed pill falls back to the list row.
     const pill = launcher?.classList.contains('map-label') ? document.querySelector(`.map-label[data-code="${CSS.escape(was)}"]`) : null;
-    (pill && pill.tabIndex >= 0 ? pill : panel?.querySelector(`[data-focus-key="building:${CSS.escape(was)}"]`))?.focus();
+    // Then its list row; if that is filtered out (Hide full), the list's heading.
+    const row = panel?.querySelector(`[data-focus-key="building:${CSS.escape(was)}"]`);
+    (pill && pill.tabIndex >= 0 ? pill : row || panel?.querySelector('.l-head h2'))?.focus();
     launcher = null;
   }
   function pick(id) { setSpan(id); }
+  // Recovery removes the Retry button; if it had focus, focus lands on the active map style.
+  let retryHadFocus = false;
+  $effect.pre(() => { status.state; retryHadFocus = !!document.activeElement?.closest?.('.map-status'); });
+  $effect(() => {
+    if (status.state === 'ready' && retryHadFocus) {
+      retryHadFocus = false;
+      tick().then(() => wrap?.querySelector('[aria-label="Map style"] [aria-pressed="true"]')?.focus());
+    }
+  });
 </script>
 
 {#snippet modes()}
@@ -265,7 +276,7 @@
     {:else}
       <section class="buildings" aria-label="Building list" in:fly={{ x: -28, duration: motion(260), easing: cubicOut }}>
         <header class="l-head">
-          <h2>Buildings</h2>
+          <h2 tabindex="-1">Buildings</h2>
           <span class="totals muted"><strong class="num">{app.shown ? totals.free : '–'}</strong> of {app.shown ? totals.all : '–'} rooms free</span>
         </header>
         <div class="controls">
