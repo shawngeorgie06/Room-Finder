@@ -169,12 +169,14 @@
     launcher = null;
   }
   function pick(id) { setSpan(id); }
-  // Recovery removes the Retry button; if it had focus, focus lands on the active map style.
-  let retryHadFocus = false;
-  $effect.pre(() => { status.state; retryHadFocus = !!document.activeElement?.closest?.('.map-status'); });
+  // When the warning goes (a retry starting, or the map recovering on its own)
+  // and its Retry button had focus, focus lands on the active map style.
+  // Focus is tracked as it moves (focusin, and focusout to somewhere else), since
+  // by the time the warning is gone the browser has already dropped it.
+  let warningFocused = $state(false);
   $effect(() => {
-    if (status.state === 'ready' && retryHadFocus) {
-      retryHadFocus = false;
+    if (warningFocused && !problem) {
+      warningFocused = false;
       tick().then(() => wrap?.querySelector('[aria-label="Map style"] [aria-pressed="true"]')?.focus());
     }
   });
@@ -187,7 +189,8 @@
   </div>
 {/snippet}
 {#snippet mapStatus()}
-  <div class="card note map-status" data-map-state={status.state}><p>{status.message}</p>
+  <div class="card note map-status" data-map-state={status.state}
+    onfocusin={() => (warningFocused = true)} onfocusout={e => { if (e.relatedTarget) warningFocused = false; }}><p>{status.message}</p>
     {#if ['base-error', 'timeout', 'partial'].includes(status.state)}<button type="button" class="btn small" onclick={() => map?.retry()}>Retry map</button>{/if}
   </div>
 {/snippet}
@@ -221,7 +224,8 @@
       <!-- Phones: the style switch and any map warning live in the sheet, leaving the map clear. -->
       {#if !isWide}<div class="modes inline">{@render modes()}</div>{/if}
     </div>
-    {#if problem && !isWide}<div class="sheet-note">{@render mapStatus()}</div>{/if}
+    <!-- Only while the sheet is open: a folded sheet holds nothing Tab could reach and scroll to. -->
+    {#if problem && !isWide && !collapsed}<div class="sheet-note">{@render mapStatus()}</div>{/if}
 
     {#if code}
       <section class="building" aria-label="{summary?.building_metadata?.name || code}" in:fly={{ x: 28, duration: motion(260), easing: cubicOut }}>
@@ -336,7 +340,7 @@
   .modes { margin-left: auto; padding: 4px; }
   .mode-buttons { display: flex; gap: 2px; }
   .modes.inline { position: static; padding: 0; margin-left: auto; }
-  .modes.inline button { min-height: 30px; padding: 0 10px; font-size: 12px; }
+  .modes.inline button { min-height: 30px; padding: 0 8px; font-size: 12px; }
   .modes button {
     min-height: 34px; padding: 0 11px; border: 0; border-radius: 9px; background: transparent;
     color: var(--text-2); font-size: 13px; font-weight: 600; transition: background-color 0.15s, color 0.15s;
@@ -372,8 +376,10 @@
   /* Credits wrap rather than run under the zoom buttons on narrow screens. */
   .map-wrap :global(.maplibregl-ctrl-bottom-right .maplibregl-ctrl-attrib) { max-width: calc(100vw - 64px); }
   .collapsed :global(.maplibregl-ctrl-bottom-left), .collapsed :global(.maplibregl-ctrl-bottom-right) { bottom: 44px; }
-  .sheet-top { position: relative; display: flex; align-items: center; flex: none; min-height: 26px; padding: 4px 10px 0; }
-  .handle { position: absolute; left: 50%; top: 0; transform: translateX(-50%); display: grid; place-items: center; width: 88px; height: 26px; border: 0; background: transparent; padding: 0; }
+  /* Handle in the middle column, the style switch in the right one: separate hit areas. */
+  .sheet-top { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; flex: none; min-height: 30px; padding: 4px 10px 0; }
+  .handle { grid-column: 2; display: grid; place-items: center; width: 52px; height: 28px; border: 0; background: transparent; padding: 0; }
+  .sheet-top .modes.inline { grid-column: 3; justify-self: end; }
   .sheet-note { padding: 6px 10px 0; }
   .sheet-note .note { box-shadow: none; }
   .grip { width: 38px; height: 5px; border-radius: 3px; background: var(--line-strong); }

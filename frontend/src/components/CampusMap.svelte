@@ -25,6 +25,7 @@
     requestAnimationFrame(() => declutter()); // the credits' new size moves what pills must avoid
   }
   let current = null, lastState = '', fitted = false;
+  let touched = false; // the person has panned or zoomed since the last campus fit
   let failed = $state(false);
   // Tests may shorten the watchdog (window.__rfMapTimeoutMs); people get 12 s.
   const timeoutMs = () => (Number.isFinite(globalThis.__rfMapTimeoutMs) ? globalThis.__rfMapTimeoutMs : 12000);
@@ -163,6 +164,7 @@
     map.setPadding({ top: 0, right: 0, bottom: 0, left: 0 });
     map.fitBounds(bounds, { padding: padding(), maxZoom: 17, duration: animate && !reduced() ? 700 : 0 });
     fitted = true;
+    touched = false;
   }
   /** Glide to a building, keeping it in the part of the map the panel leaves visible. */
   export function focusBuilding(code) {
@@ -204,7 +206,7 @@
     };
     attempt.timer = setTimeout(watchdog, timeoutMs());
     // Tests can fire the watchdog at a chosen moment instead of racing a timer.
-    if (globalThis.__rfMapTestHooks) globalThis.__rfMapFireWatchdog = watchdog;
+    if (globalThis.__rfMapTestHooks) { globalThis.__rfMapFireWatchdog = watchdog; globalThis.__rfMapTiles = () => (current === attempt ? attempt.tiles : 0); }
 
     let lib;
     try { lib = maplibre ?? await loadMapLibre(); }
@@ -272,6 +274,14 @@
 
     map.on('moveend', declutter);
     map.on('resize', declutter);
+    // A move the person made (not a fit or glide of ours) leaves the camera theirs.
+    map.on('movestart', e => { if (e.originalEvent) touched = true; });
+    // Fonts that arrive after the first fit change every pill's size: an
+    // untouched campus view is fitted again so it frames what Back will frame.
+    const settleFonts = () => { if (!map) return; if (fitted && !touched && !selected) refit(false); else declutter(); };
+    document.fonts?.ready?.then(settleFonts);
+    document.fonts?.addEventListener?.('loadingdone', settleFonts);
+    map.once('remove', () => document.fonts?.removeEventListener?.('loadingdone', settleFonts));
     // Pills and camera do not wait for any provider: they are there from the
     // first frame, whatever the basemap does (stalls, fails, switches).
     draw();

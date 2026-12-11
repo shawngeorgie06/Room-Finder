@@ -35,7 +35,7 @@
     "src": "src/fonts/overpass-mono-latin-700-normal.woff2"
   },
   "src/main.js": {
-    "file": "assets/main-DSr1LErZ.js",
+    "file": "assets/main-12U73NAe.js",
     "name": "main",
     "src": "src/main.js",
     "isEntry": true,
@@ -44,7 +44,7 @@
       "../node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs?url"
     ],
     "css": [
-      "assets/main-D9zbwwUO.css"
+      "assets/main-CPkJrjXW.css"
     ],
     "assets": [
       "assets/overpass-latin-wght-normal-qAR8M_co.woff2",

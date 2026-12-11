@@ -448,7 +448,8 @@ test.describe('campus map loading', () => {
     await page.route('https://basemap.nationalmap.gov/**', route => { usgs++; return route.fulfill({ contentType: 'image/png', body: PIXEL }); });
     await page.goto(appURL);
     await expect.poll(() => usgs).toBeGreaterThan(0);
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 600))); // let a fast tile render
+    // Fire the watchdog only once this attempt has counted a drawable tile.
+    await expect.poll(() => page.evaluate(() => window.__rfMapTiles?.() ?? 0)).toBeGreaterThan(0);
     await page.evaluate(() => window.__rfMapFireWatchdog());
     await expect(state(page)).toHaveAttribute('data-map-state', 'partial');
     await state(page).getByRole('button', { name: 'Retry map' }).focus();
@@ -588,15 +589,18 @@ test.describe('campus map return trip', () => {
 const ALL_BUILDINGS = ['CAB', 'CAMP', 'CKB', 'COLT', 'CTR', 'CULM', 'DHRH', 'ECEC', 'FENS', 'FMH', 'GITC', 'HUD', 'KUPF', 'MALL', 'ME', 'TIER', 'WEC', 'WEST'];
 test.describe('campus map return trip, every building', () => {
   test.use({ fixtureSchedule: [ALL_BUILDINGS.map((building, i) => ({ building, room: String(100 + i), days: [0], time_start: '09:00', time_end: '10:00', capacity: 30, course: `T ${i}`, title: 'x', instructor: 'y', term: 202690 })), { option: true }] });
-  for (const [width, height] of [[320, 568], [390, 844]]) for (const mode of ['map', 'satellite']) {
-    test(`at ${width}px (${mode}) Back shows exactly the pills shown before`, async ({ page, appURL }) => {
+  for (const [width, height, lateFont] of [[320, 568, false], [390, 844, false], [320, 568, true]]) for (const mode of ['map', 'satellite']) {
+    test(`at ${width}px (${mode}${lateFont ? ', font arriving after the first fit' : ''}) Back shows exactly the pills shown before`, async ({ page, appURL }) => {
       await page.setViewportSize({ width, height });
+      // The text font held back past the first fit: pills change size once it lands.
+      if (lateFont) await page.route(/overpass-latin-wght-normal-[^/]*\.woff2$/, async route => { await new Promise(resolve => setTimeout(resolve, 2500)); await route.fallback(); });
       await page.addInitScript(m => { try { localStorage.setItem('rf_map_mode', m); } catch {} }, mode);
       await page.route(STYLES, style);
       await satelliteRoutes(page);
       await page.goto(appURL);
       await ready(page);
-      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 900)));
+      if (lateFont) await page.evaluate(() => document.fonts.ready);
+      await page.evaluate(ms => new Promise(resolve => setTimeout(resolve, ms)), lateFont ? 3000 : 900);
       const before = await shownPills(page);
       expect(before.length).toBeGreaterThan(1);
       const first = page.locator(`.map-label[data-code="${before[0]}"]`);
@@ -609,6 +613,58 @@ test.describe('campus map return trip, every building', () => {
       expect(await reachable(page)).toEqual([]);
     });
   }
+});
+
+test.describe('campus map sheet on phones', () => {
+  for (const [width, height] of [[320, 568], [390, 844]]) {
+    test(`at ${width}px a folded sheet with a map failure keeps its handle and style switch in reach of Tab`, async ({ page, appURL }) => {
+      await page.setViewportSize({ width, height });
+      await page.route(STYLES, route => route.fulfill({ status: 403, body: 'Denied' }));
+      await page.goto(appURL);
+      await expect(page.locator('.map-wrap')).toHaveAttribute('data-map-status', 'base-error');
+      await page.locator('.handle').click(); // fold the sheet
+      await expect(page.locator('.handle')).toHaveAttribute('aria-expanded', 'false');
+      await expect(page.locator('[data-map-state]')).toHaveCount(0); // the warning waits for the open sheet
+      await page.locator('.handle').focus();
+      for (let i = 0; i < 6; i++) await page.keyboard.press('Tab');
+      await expect.poll(() => page.locator('.panel').evaluate(el => el.scrollTop)).toBe(0);
+      for (const target of [page.locator('.handle'), page.getByRole('group', { name: 'Map style' })]) {
+        const box = await target.boundingBox();
+        const panel = await page.locator('.panel').boundingBox();
+        expect(box.y).toBeGreaterThanOrEqual(panel.y - 1);
+        expect(box.y + box.height).toBeLessThanOrEqual(height);
+      }
+      await page.locator('.handle').click(); // open again: the warning is back
+      await expect(page.locator('[data-map-state]')).toHaveAttribute('data-map-state', 'base-error');
+    });
+  }
+
+  test('at 320px the handle and the style switch do not share a tap target', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.route(STYLES, style);
+    await page.goto(appURL);
+    const map = page.getByRole('group', { name: 'Map style' }).getByRole('button', { name: 'Map', exact: true });
+    const box = await map.boundingBox();
+    for (const fx of [0.04, 0.5, 0.96]) {
+      expect(await map.evaluate((el, [x, y]) => { const top = document.elementFromPoint(x, y); return el === top || el.contains(top); }, [box.x + box.width * fx, box.y + box.height / 2])).toBe(true);
+    }
+    const handle = await page.locator('.handle').boundingBox();
+    expect(handle.x + handle.width).toBeLessThanOrEqual(box.x);
+  });
+
+  test('pressing Retry hands focus to the map style switch', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    let denied = true;
+    await page.route(STYLES, route => (denied ? route.fulfill({ status: 403, body: 'Denied' }) : style(route)));
+    await page.goto(appURL);
+    const retry = page.locator('[data-map-state]').getByRole('button', { name: 'Retry map' });
+    await retry.focus();
+    denied = false;
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('group', { name: 'Map style' }).getByRole('button', { name: 'Map', exact: true })).toBeFocused();
+    await ready(page);
+    await expect(page.getByRole('group', { name: 'Map style' }).getByRole('button', { name: 'Map', exact: true })).toBeFocused();
+  });
 });
 
 test.describe('campus map at 320px', () => {
