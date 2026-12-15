@@ -42,12 +42,14 @@ const test = base.extend({
   fixtureNow: [FIXED_NOW, { option: true }],
   fixtureSchedule: [SYNTHETIC_SCHEDULE, { option: true }],
   fixtureAuth: [{}, { option: true }],
+  // Never the developer's own key: tests run without one unless they ask.
+  arcgisKey: ['', { option: true }],
   // The cookie notice is covered by its own tests; elsewhere a recorded choice
   // keeps it from covering the rows a test taps.
   cookieChoice: ['accepted', { option: true }],
   externalRequests: async ({}, use) => { await use([]); },
 
-  server: async ({ fixtureNow, fixtureSchedule, fixtureAuth }, use, testInfo) => {
+  server: async ({ fixtureNow, fixtureSchedule, fixtureAuth, arcgisKey }, use, testInfo) => {
     const directory = await mkdtemp(path.join(tmpdir(), 'room-finder-browser-'));
     const auth = {
       adminPassword: randomBytes(24).toString('hex'),
@@ -64,7 +66,7 @@ const test = base.extend({
       const python = process.env.ROOM_FINDER_TEST_PYTHON || 'python';
       child = spawn(python, ['-u', path.join(__dirname, 'server.py'), configPath], {
         cwd: directory,
-        env: { ...process.env, PYTHONUNBUFFERED: '1', PYTHONDONTWRITEBYTECODE: '1' },
+        env: { ...process.env, PYTHONUNBUFFERED: '1', PYTHONDONTWRITEBYTECODE: '1', ARCGIS_API_KEY: arcgisKey },
         // Keep stdin open as a lifetime pipe. EOF survives even SIGKILL of
         // this worker, unlike JavaScript exit/finally cleanup handlers.
         stdio: ['pipe', 'pipe', 'pipe'],

@@ -122,3 +122,9 @@ def test_analytics_preference_rejects_malformed_json(client, payload):
 
 def test_analytics_preference_accepts_json(client):
     assert client.post('/privacy/analytics', json={'analytics': 'off'}).get_json() == {'analytics': 'off'}
+
+
+def test_arcgis_key_reaches_the_page_only_when_configured(make_client):
+    assert b'rf-arcgis-key' not in make_client(ARCGIS_API_KEY='').get('/').data
+    page = make_client(ARCGIS_API_KEY='AAPK-test-key').get('/').data
+    assert b'<meta name="rf-arcgis-key" content="AAPK-test-key"/>' in page

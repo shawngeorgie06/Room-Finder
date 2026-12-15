@@ -438,11 +438,11 @@ test.describe('campus map loading', () => {
     expect(await where()).toEqual(before);
   });
 
-  test('satellite view: New Jersey 1 ft imagery over USGS, its own credits, remembered on this device', async ({ page, appURL }) => {
+  test('satellite view without a key: New Jersey photos over USGS, its own credits, remembered on this device', async ({ page, appURL }) => {
     await page.route(STYLES, style);
     const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
     let imagery = 0, state = 0;
-    // New Jersey's 1 ft photos for the campus, USGS underneath for elsewhere.
+    // No ArcGIS key here: New Jersey's photos for the campus, USGS underneath for any gap.
     await page.route('https://maps.nj.gov/**', route => { state++; return route.fulfill({ contentType: 'image/png', body: PIXEL }); });
     await page.route('https://basemap.nationalmap.gov/**', route => { imagery++; return route.fulfill({ contentType: 'image/png', body: PIXEL }); });
     await page.goto(appURL);
@@ -689,6 +689,148 @@ test.describe('campus map return trip', () => {
 
 // Every building on campus, one room each: a crowded map for the return trip.
 const ALL_BUILDINGS = ['CAB', 'CAMP', 'CKB', 'COLT', 'CTR', 'CULM', 'DHRH', 'ECEC', 'FENS', 'FMH', 'GITC', 'HUD', 'KUPF', 'MALL', 'ME', 'TIER', 'WEC', 'WEST'];
+test.describe('campus map on phones', () => {
+  test('dark mode crossing to phone width repaints the loaded map in place, tiles kept', async ({ page, appURL }) => {
+    await page.addInitScript(() => { window.__rfMapTestHooks = true; });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.setViewportSize({ width: 901, height: 800 });
+    let hold = false;
+    await page.route(STYLES, vectorStyle(async route => { if (hold) return; return emptyTile(route); })); // held tiles never answer
+    await page.goto(appURL);
+    await ready(page);
+    const ground = () => page.evaluate(() => window.__rfMap.getPaintProperty('background', 'background-color'));
+    const drawn = () => page.evaluate(() => Object.values(window.__rfMap.style.tileManagers).flatMap(m => m._inViewTiles.getAllTiles()).filter(t => t.state === 'loaded').length);
+    const desk = await ground();
+    hold = true; // from here no tile loads: what is drawn must be what was already there
+    await page.setViewportSize({ width: 899, height: 800 });
+    await expect.poll(ground).not.toBe(desk); // the lighter phone palette
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 600)));
+    expect(await drawn()).toBeGreaterThan(0); // the loaded basemap is still on screen
+    hold = false;
+    await page.setViewportSize({ width: 901, height: 800 });
+    await expect.poll(ground).toBe(desk);
+  });
+
+  test('a phone on its side with a failed map keeps the building card usable', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 568, height: 320 });
+    await page.route(STYLES, route => route.fulfill({ status: 503, body: 'Busy' }));
+    await page.goto(appURL);
+    await expect(page.locator('.map-wrap')).toHaveAttribute('data-map-status', 'base-error');
+    await page.locator('.handle').click(); // fold, then pick a building on the map
+    await expect.poll(() => page.locator('.panel').evaluate(el => Math.round(el.getBoundingClientRect().height))).toBe(44);
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 400)));
+    await pill(page, 'CKB · 2').click();
+    await expect(page.locator('section.building')).toBeVisible();
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 700)));
+    const tappable = locator => locator.evaluate(el => { const r = el.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return el === top || el.contains(top); });
+    const card = page.locator('section.building');
+    for (const target of [card.getByRole('button', { name: 'Back to all buildings' }), card.locator('details.counts summary'), card.locator('.b-room').first(), card.getByRole('button', { name: /^All .* in CKB$/ })]) {
+      await target.scrollIntoViewIfNeeded();
+      expect(await tappable(target)).toBe(true);
+    }
+  });
+
+  test('focus on Retry follows the warning when a rotation makes the sheet tight', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 414, height: 896 });
+    await page.route(STYLES, route => route.fulfill({ status: 503, body: 'Busy' }));
+    await page.goto(appURL);
+    await expect(page.locator('.map-wrap')).toHaveAttribute('data-map-status', 'base-error');
+    await page.locator('[data-map-state]').getByRole('button', { name: 'Retry map' }).focus();
+    await page.setViewportSize({ width: 896, height: 414 });
+    await expect(page.locator('.map-wrap.tight')).toHaveCount(1);
+    await expect(page.locator('[data-map-state]').getByRole('button', { name: 'Retry map' })).toBeFocused();
+  });
+
+  for (const mode of ['map', 'satellite']) {
+    test(`at 844x390 the open sheet keeps the map, its pills and its credits in use (${mode})`, async ({ page, appURL }) => {
+      await page.setViewportSize({ width: 844, height: 390 });
+      await page.addInitScript(m => { try { localStorage.setItem('rf_map_mode', m); } catch {} }, mode);
+      await satelliteRoutes(page);
+      await page.route(STYLES, style);
+      await page.goto(appURL);
+      await ready(page);
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 700)));
+      expect((await shownPills(page)).length).toBeGreaterThan(0);
+      expect(await reachable(page)).toEqual([]);
+      const credits = page.locator('.maplibregl-ctrl-attrib a[href="/credits"]');
+      expect(await credits.evaluate(el => { const r = el.getBoundingClientRect(); return el === document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); })).toBe(true);
+    });
+  }
+
+  for (const [width, height] of [[844, 390], [568, 320]]) {
+    test(`at ${width}x${height} Back lands on something visible: the pill, or its list row`, async ({ page, appURL }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await page.setViewportSize({ width, height });
+      await page.route(STYLES, style);
+      await page.goto(appURL);
+      await ready(page);
+      await page.locator('.handle').click();
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 600)));
+      await page.locator('.map-label[data-code="CKB"]').focus();
+      await page.keyboard.press('Enter');
+      await expect(page.locator('section.building h2')).toBeFocused();
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 600)));
+      await page.getByRole('button', { name: 'Back to all buildings' }).press('Enter');
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 600)));
+      expect(await page.evaluate(() => {
+        const el = document.activeElement;
+        return (el?.dataset.code || el?.dataset.focusKey || el?.tagName) + ' ' + getComputedStyle(el).visibility;
+      })).toMatch(/^(CKB|building:CKB) visible$/);
+    });
+  }
+
+  test('focus on Retry follows the warning across the desktop breakpoint, both ways', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 430, height: 932 });
+    await page.route(STYLES, route => route.fulfill({ status: 503, body: 'Busy' }));
+    await page.goto(appURL);
+    await expect(page.locator('.map-wrap')).toHaveAttribute('data-map-status', 'base-error');
+    const retry = page.locator('[data-map-state]').getByRole('button', { name: 'Retry map' });
+    await retry.focus();
+    await page.setViewportSize({ width: 932, height: 430 });
+    await expect(page.locator('.float.top [data-map-state]')).toHaveCount(1);
+    await expect(retry).toBeFocused();
+    await page.setViewportSize({ width: 430, height: 932 });
+    await expect(page.locator('.panel [data-map-state]')).toHaveCount(1);
+    await expect(retry).toBeFocused();
+  });
+
+  test('satellite credits are never off screen while its imagery is on screen', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 568, height: 320 });
+    await page.addInitScript(() => { try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
+    await satelliteRoutes(page);
+    await page.goto(appURL);
+    await ready(page);
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 500)));
+    const shown = selector => page.locator(selector).evaluate(el => getComputedStyle(el).visibility !== 'hidden');
+    // Sheet open, no room for the map: imagery and credits are hidden together.
+    expect(await shown('.maplibregl-canvas-container')).toBe(await shown('.maplibregl-ctrl-attrib'));
+    await page.locator('.handle').click();
+    await expect.poll(() => shown('.maplibregl-canvas-container')).toBe(true);
+    expect(await shown('.maplibregl-ctrl-attrib')).toBe(true);
+    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('NJ Office of GIS');
+  });
+});
+
+test.describe('campus map with the site key', () => {
+  test.use({ arcgisKey: 'TEST_KEY' });
+  test('with the site key, satellite is Esri World Imagery asked with that key', async ({ page, appURL }) => {
+    await page.addInitScript(() => { try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
+    const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
+    const asked = [];
+    let nj = 0;
+    await page.route('https://ibasemaps-api.arcgis.com/**', route => { asked.push(route.request().url()); return route.fulfill({ contentType: 'image/png', body: PIXEL }); });
+    await page.route('https://basemap.nationalmap.gov/**', route => route.fulfill({ contentType: 'image/png', body: PIXEL }));
+    await page.route('https://maps.nj.gov/**', route => { nj++; return route.abort(); });
+    await page.goto(appURL);
+    await ready(page);
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.every(url => new URL(url).searchParams.get('token') === 'TEST_KEY')).toBe(true);
+    expect(nj).toBe(0);
+    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('Powered by Esri');
+    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('Vantor, Earthstar Geographics, and the GIS User Community');
+  });
+});
+
 test.describe('campus map return trip, every building', () => {
   test.use({ fixtureSchedule: [ALL_BUILDINGS.map((building, i) => ({ building, room: String(100 + i), days: [0], time_start: '09:00', time_end: '10:00', capacity: 30, course: `T ${i}`, title: 'x', instructor: 'y', term: 202690 })), { option: true }] });
   test('scrolling a cramped sheet to the bottom does not hide the pills above it', async ({ page, appURL }) => {

@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+{% if arcgis_key %}<meta name="rf-arcgis-key" content="{{ arcgis_key }}"/>
+{% endif %}<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
 <title>NJIT Room Finder · Find an empty classroom now</title>
 <meta name="description" content="See which NJIT classrooms are empty right now, how long they stay free, and when the next class starts. Campus map, room search and plan-ahead filters."/>
 <link rel="canonical" href="{{ site_url }}/"/>
