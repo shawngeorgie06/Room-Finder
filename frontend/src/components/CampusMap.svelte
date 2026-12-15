@@ -109,7 +109,7 @@
   function blockers() {
     if (!container) return [];
     const box = container.getBoundingClientRect();
-    const own = [...container.querySelectorAll('.maplibregl-ctrl-group, .maplibregl-ctrl-attrib')].map(el => el.getBoundingClientRect());
+    const own = [...container.querySelectorAll('.maplibregl-ctrl-group, .maplibregl-ctrl-attrib')].filter(el => getComputedStyle(el).visibility !== 'hidden').map(el => el.getBoundingClientRect());
     return [...own, ...obstacles()].filter(r => r && r.width && r.height)
       .map(r => ({ left: r.left - box.left - 2, right: r.right - box.left + 2, top: r.top - box.top - 2, bottom: r.bottom - box.top + 2 }));
   }

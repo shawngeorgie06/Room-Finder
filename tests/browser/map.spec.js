@@ -741,24 +741,57 @@ test.describe('campus map on phones', () => {
     await expect(page.locator('[data-map-state]').getByRole('button', { name: 'Retry map' })).toBeFocused();
   });
 
-  test('with the site key, satellite is Esri World Imagery asked with that key', async ({ page, appURL }) => {
-    await page.addInitScript(() => {
-      try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {}
-      document.addEventListener('DOMContentLoaded', () => { const m = document.createElement('meta'); m.name = 'rf-arcgis-key'; m.content = 'TEST_KEY'; document.head.append(m); });
+  for (const mode of ['map', 'satellite']) {
+    test(`at 844x390 the open sheet keeps the map, its pills and its credits in use (${mode})`, async ({ page, appURL }) => {
+      await page.setViewportSize({ width: 844, height: 390 });
+      await page.addInitScript(m => { try { localStorage.setItem('rf_map_mode', m); } catch {} }, mode);
+      await satelliteRoutes(page);
+      await page.route(STYLES, style);
+      await page.goto(appURL);
+      await ready(page);
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 700)));
+      expect((await shownPills(page)).length).toBeGreaterThan(0);
+      expect(await reachable(page)).toEqual([]);
+      const credits = page.locator('.maplibregl-ctrl-attrib a[href="/credits"]');
+      expect(await credits.evaluate(el => { const r = el.getBoundingClientRect(); return el === document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); })).toBe(true);
     });
-    const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
-    const asked = [];
-    let nj = 0;
-    await page.route('https://ibasemaps-api.arcgis.com/**', route => { asked.push(route.request().url()); return route.fulfill({ contentType: 'image/png', body: PIXEL }); });
-    await page.route('https://basemap.nationalmap.gov/**', route => route.fulfill({ contentType: 'image/png', body: PIXEL }));
-    await page.route('https://maps.nj.gov/**', route => { nj++; return route.abort(); });
+  }
+
+  for (const [width, height] of [[844, 390], [568, 320]]) {
+    test(`at ${width}x${height} Back lands on something visible: the pill, or its list row`, async ({ page, appURL }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await page.setViewportSize({ width, height });
+      await page.route(STYLES, style);
+      await page.goto(appURL);
+      await ready(page);
+      await page.locator('.handle').click();
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 600)));
+      await page.locator('.map-label[data-code="CKB"]').focus();
+      await page.keyboard.press('Enter');
+      await expect(page.locator('section.building h2')).toBeFocused();
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 600)));
+      await page.getByRole('button', { name: 'Back to all buildings' }).press('Enter');
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 600)));
+      expect(await page.evaluate(() => {
+        const el = document.activeElement;
+        return (el?.dataset.code || el?.dataset.focusKey || el?.tagName) + ' ' + getComputedStyle(el).visibility;
+      })).toMatch(/^(CKB|building:CKB) visible$/);
+    });
+  }
+
+  test('focus on Retry follows the warning across the desktop breakpoint, both ways', async ({ page, appURL }) => {
+    await page.setViewportSize({ width: 430, height: 932 });
+    await page.route(STYLES, route => route.fulfill({ status: 503, body: 'Busy' }));
     await page.goto(appURL);
-    await ready(page);
-    expect(asked.length).toBeGreaterThan(0);
-    expect(asked.every(url => new URL(url).searchParams.get('token') === 'TEST_KEY')).toBe(true);
-    expect(nj).toBe(0);
-    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('Powered by Esri');
-    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('Vantor, Earthstar Geographics, and the GIS User Community');
+    await expect(page.locator('.map-wrap')).toHaveAttribute('data-map-status', 'base-error');
+    const retry = page.locator('[data-map-state]').getByRole('button', { name: 'Retry map' });
+    await retry.focus();
+    await page.setViewportSize({ width: 932, height: 430 });
+    await expect(page.locator('.float.top [data-map-state]')).toHaveCount(1);
+    await expect(retry).toBeFocused();
+    await page.setViewportSize({ width: 430, height: 932 });
+    await expect(page.locator('.panel [data-map-state]')).toHaveCount(1);
+    await expect(retry).toBeFocused();
   });
 
   test('satellite credits are never off screen while its imagery is on screen', async ({ page, appURL }) => {
@@ -775,6 +808,26 @@ test.describe('campus map on phones', () => {
     await expect.poll(() => shown('.maplibregl-canvas-container')).toBe(true);
     expect(await shown('.maplibregl-ctrl-attrib')).toBe(true);
     await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('NJ Office of GIS');
+  });
+});
+
+test.describe('campus map with the site key', () => {
+  test.use({ arcgisKey: 'TEST_KEY' });
+  test('with the site key, satellite is Esri World Imagery asked with that key', async ({ page, appURL }) => {
+    await page.addInitScript(() => { try { localStorage.setItem('rf_map_mode', 'satellite'); } catch {} });
+    const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
+    const asked = [];
+    let nj = 0;
+    await page.route('https://ibasemaps-api.arcgis.com/**', route => { asked.push(route.request().url()); return route.fulfill({ contentType: 'image/png', body: PIXEL }); });
+    await page.route('https://basemap.nationalmap.gov/**', route => route.fulfill({ contentType: 'image/png', body: PIXEL }));
+    await page.route('https://maps.nj.gov/**', route => { nj++; return route.abort(); });
+    await page.goto(appURL);
+    await ready(page);
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.every(url => new URL(url).searchParams.get('token') === 'TEST_KEY')).toBe(true);
+    expect(nj).toBe(0);
+    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('Powered by Esri');
+    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('Vantor, Earthstar Geographics, and the GIS User Community');
   });
 });
 

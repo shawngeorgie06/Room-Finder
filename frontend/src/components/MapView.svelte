@@ -27,7 +27,8 @@
   let wrap = $state(), topFloat = $state();
   let sheetH = $state(0); // phones: the sheet's height, bounded so the map keeps room for its controls
   let stacked = $state(false), stackTop = $state(0); // narrow desktop: the bar spans the map, the panel sits below
-  let cramped = $state(false); // phones on their side: the open sheet leaves no map to speak of
+  let cramped = $state(false); // phones on their side: no room for the zoom buttons above the open sheet
+  let covered = $state(false); // shorter still: no map to speak of, not even room for its credits
   let tight = $state(false); // phones: too little sheet for a fixed header, so the whole sheet scrolls as one
   let pinFoot = $state(false); // tight, but tall enough that the card's button can stay pinned below
   const problem = $derived(!['ready', 'loading'].includes(status.state));
@@ -74,10 +75,10 @@
     // bar would be squeezed beside the panel, so it takes the full width instead.
     stacked = !!wrap && wide() && wrap.clientWidth < 1000;
     stackTop = stacked && topFloat ? topFloat.offsetHeight + 28 : 0;
-    queueMicrotask(() => map?.declutter?.()); // the floating UI moved: re-place the pills around it
+    tick().then(() => map?.declutter?.()); // the floating UI moved: re-place the pills around it
     if (!wrap) return;
     // Desktop: the panel runs from its top to 16px above the bottom of the map.
-    if (wide()) { sheetH = 0; cramped = false; setTight(wrap.clientHeight - panel?.offsetTop - 16); return; }
+    if (wide()) { sheetH = 0; cramped = covered = false; setTight(wrap.clientHeight - panel?.offsetTop - 16); return; }
     const H = wrap.clientHeight;
     // The bar's full height, even where it is capped to scroll (below).
     const used = topFloat ? topFloat.offsetTop + topFloat.scrollHeight : 80;
@@ -86,9 +87,12 @@
     // Never under 120 (handle, heading and a row): on a short screen with long
     // notices the bar gives way instead, scrolling within what is left.
     sheetH = Math.round(Math.max(Math.min(120, H * 0.6), Math.min(140, H - used - 8), Math.min(H * 0.44, H - used - 96))); // 44%: the map keeps the larger share
-    // Too little map left for the zoom buttons: they (and the credits) wait for the
-    // sheet to fold, rather than sit under the bar.
-    cramped = H - used - sheetH < 80; // normally 96 are kept clear
+    // Too little map left for the zoom buttons: they wait for the sheet to fold,
+    // rather than sit under the bar. The map, its pills and its credits stay until
+    // there is no room for the credits either (two lines of them).
+    const clear = H - used - sheetH; // normally 96
+    cramped = clear < 80;
+    covered = clear < 48;
     setTight(sheetH);
   }
   function setTight(room) {
@@ -208,7 +212,9 @@
     const pill = launcher?.classList.contains('map-label') ? document.querySelector(`.map-label[data-code="${CSS.escape(was)}"]`) : null;
     // Then its list row; if that is filtered out (Hide full), the list's heading.
     const row = panel?.querySelector(`[data-focus-key="building:${CSS.escape(was)}"]`);
-    (pill && pill.tabIndex >= 0 ? pill : row || panel?.querySelector('.l-head h2'))?.focus();
+    // (Computed: a pill also hides with the whole map when the sheet covers it.)
+    const shown = pill && pill.tabIndex >= 0 && getComputedStyle(pill).visibility !== 'hidden';
+    (shown ? pill : row || panel?.querySelector('.l-head h2'))?.focus();
     launcher = null;
   }
   function pick(id) { setSpan(id); }
@@ -217,10 +223,10 @@
   // Focus is tracked as it moves (focusin, and focusout to somewhere else), since
   // by the time the warning is gone the browser has already dropped it.
   let warningFocused = $state(false);
-  // The warning moves in and out of the scrolling section as the sheet turns tight
-  // (a phone rotated, say): focus that was on its Retry follows to the new one.
+  // A rotation can move the warning: in or out of the scrolling section (tight), or
+  // between the sheet and the bar (the desktop breakpoint). Focus that was on its Retry follows to the new one.
   $effect(() => {
-    void tight;
+    void tight; void isWide;
     if (!warningFocused) return;
     tick().then(() => {
       const here = document.activeElement;
@@ -252,7 +258,7 @@
 {/snippet}
 
 <h1 class="sr-only">Campus</h1>
-<div class="map-wrap" class:collapsed class:stacked class:tight class:pin-foot={pinFoot} class:cramped class:satellite={mode === 'satellite'} data-map-status={status.state} bind:this={wrap}
+<div class="map-wrap" class:collapsed class:stacked class:tight class:pin-foot={pinFoot} class:cramped class:covered class:satellite={mode === 'satellite'} data-map-status={status.state} bind:this={wrap}
   style="{sheetH ? `--sheet-h:${sheetH}px;` : ''}{stackTop ? `--stack-top:${stackTop}px;` : ''}">
   <CampusMap bind:this={map} buildings={app.buildings} selected={code} {mode} compact={!isWide} {fit} {obstacles} onselect={(b, button) => choose(b, button)} onstatus={s => (status = s)} />
 
@@ -437,12 +443,12 @@
   /* Credits wrap rather than run under the zoom buttons on narrow screens. */
   .map-wrap :global(.maplibregl-ctrl-bottom-right .maplibregl-ctrl-attrib) { max-width: calc(100vw - 64px); }
   .collapsed :global(.maplibregl-ctrl-bottom-left), .collapsed :global(.maplibregl-ctrl-bottom-right) { bottom: 44px; }
-  /* The open sheet leaves no map to speak of: the map itself (imagery, pills),
-     its zoom and its credits wait together for the sheet to fold, so imagery is
-     never on screen without its credits. */
-  .cramped:not(.collapsed) :global(.maplibregl-ctrl-bottom-left), .cramped:not(.collapsed) :global(.maplibregl-ctrl-bottom-right),
-  .cramped:not(.collapsed) :global(.maplibregl-canvas-container) { visibility: hidden; }
-  .cramped:not(.collapsed) { background: var(--surface-2); }
+  /* Cramped: the open sheet leaves no room for the zoom buttons, the map stays.
+     Covered: no map to speak of, so imagery, pills and credits wait together for
+     the sheet to fold; imagery is never on screen without its credits. */
+  .cramped:not(.collapsed) :global(.maplibregl-ctrl-bottom-left),
+  .covered:not(.collapsed) :global(.maplibregl-ctrl-bottom-right), .covered:not(.collapsed) :global(.maplibregl-canvas-container) { visibility: hidden; }
+  .covered:not(.collapsed) { background: var(--surface-2); }
   /* Handle in the middle column, the style switch in the right one: separate hit areas. */
   .sheet-top { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; flex: none; min-height: 30px; padding: 4px 10px 0; }
   .handle { grid-column: 2; display: grid; place-items: center; width: 52px; height: 28px; border: 0; background: transparent; padding: 0; }
