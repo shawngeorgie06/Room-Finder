@@ -524,7 +524,7 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
     app.config['SITE_URL'] = os.environ.get('SITE_URL', '').strip().rstrip('/')
     # ArcGIS Location Platform key for satellite imagery (Esri World Imagery).
     # A browser key, restricted by referrer in the ArcGIS dashboard; without one,
-    # satellite view uses New Jersey's public orthophotos instead.
+    # satellite view uses USDA's public NAIP imagery instead.
     app.config['ARCGIS_API_KEY'] = os.environ.get('ARCGIS_API_KEY', '').strip()
     app.config['VISIT_DB_PATH'] = visit_db_path or os.environ.get(
         'VISIT_DB_PATH', os.path.join(app.instance_path, 'visits.sqlite3')

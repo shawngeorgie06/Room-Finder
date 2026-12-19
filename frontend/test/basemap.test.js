@@ -2,13 +2,16 @@ import { describe, it, expect } from 'vitest';
 import { satelliteStyle, quietStyle, paletteFor, blankStyle } from '../src/lib/basemap.js';
 
 describe('satellite imagery', () => {
-  it('with a key is Esri World Imagery asked with it; without one, New Jersey photos; never dimmed', () => {
+  it('with a key is Esri World Imagery asked with it; without one, USDA NAIP photos; never dimmed', () => {
     for (const theme of ['light', 'dark']) {
       const keyed = satelliteStyle(theme, 'K1'), open = satelliteStyle(theme, '');
       expect(keyed.sources.photo.tiles[0]).toContain('ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery');
       expect(keyed.sources.photo.tiles[0]).toContain('token=K1');
       expect(keyed.sources.photo.attribution).toContain('Powered by Esri');
-      expect(open.sources.photo.tiles[0]).toContain('maps.nj.gov');
+      expect(open.sources.photo.tiles[0]).toContain('apps.geo.fpac.usda.gov');
+      expect(open.sources.photo.tiles[0]).toContain('bbox={bbox-epsg-3857}');
+      expect(open.sources.photo.tiles[0]).toContain('bandIds=0,1,2');
+      expect(open.sources.photo.attribution).toContain('USDA NAIP');
       for (const style of [keyed, open]) {
         expect(style.layers.map(l => l.id)).toEqual(['background', 'usgs', 'photo']);
         for (const layer of style.layers.filter(l => l.type === 'raster')) {

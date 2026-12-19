@@ -91,9 +91,9 @@ export function quietStyle(style, palette = 'light') {
 // Esri World Imagery through ArcGIS Location Platform, with the site's key
 // (set on the server as ARCGIS_API_KEY and handed over in a meta tag).
 export const ESRI_TILES = 'https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
-// Without a key: New Jersey's 2020 orthophotos (NJ Office of GIS), free to use.
-export const NJ_TILES = 'https://maps.nj.gov/arcgis/rest/services/Basemap/Orthos_Natural_2020_NJ_WM/MapServer/tile/{z}/{y}/{x}';
-const NJ_CREDIT = '<a href="https://njgin.nj.gov/" target="_blank" rel="noopener">Imagery: NJ Office of GIS, 2020</a>';
+// Public USDA NAIP imagery, requested as Web Mercator tiles without an API key.
+export const NAIP_TILES = 'https://apps.geo.fpac.usda.gov/geo-imagery/rest/services/naip/conus_naip/ImageServer/exportImage?bbox={bbox-epsg-3857}&bboxSR=3857&imageSR=3857&size=256,256&format=jpg&bandIds=0,1,2&f=image';
+const NAIP_CREDIT = '<a href="https://naip-usdaonline.hub.arcgis.com/" target="_blank" rel="noopener">Imagery: USDA NAIP</a>';
 export const arcgisKey = () => globalThis.document?.querySelector('meta[name="rf-arcgis-key"]')?.content?.trim() || '';
 export const USGS_TILES = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}';
 // Esri's own wording (the service's copyrightText), with "Powered by Esri" as it requires.
@@ -109,8 +109,8 @@ export const satelliteStyle = (theme, key = arcgisKey()) => ({
     photo: key
       // Esri World Imagery: sub-metre summer photography, to zoom 19 over campus.
       ? { type: 'raster', tiles: [`${ESRI_TILES}?token=${encodeURIComponent(key)}`], tileSize: 256, maxzoom: 19, attribution: ESRI_CREDIT }
-      // NJ's 2020 orthophotos: 1 ft pixels, cached in Web Mercator to zoom 20.
-      : { type: 'raster', tiles: [NJ_TILES], tileSize: 256, minzoom: 8, maxzoom: 20, bounds: [-75.6, 38.9, -73.88, 41.36], attribution: NJ_CREDIT },
+      // Natural colour (RGB), with USGS underneath outside the campus area.
+      : { type: 'raster', tiles: [NAIP_TILES], tileSize: 256, minzoom: 8, maxzoom: 20, bounds: [-75.6, 38.9, -73.88, 41.36], attribution: NAIP_CREDIT },
   },
   layers: [
     { id: 'background', type: 'background', paint: { 'background-color': theme === 'dark' ? '#101113' : '#d9d6cf' } },
