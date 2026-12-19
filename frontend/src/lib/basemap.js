@@ -92,7 +92,7 @@ export function quietStyle(style, palette = 'light') {
 // (set on the server as ARCGIS_API_KEY and handed over in a meta tag).
 export const ESRI_TILES = 'https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
 // Public USDA NAIP imagery, requested as Web Mercator tiles without an API key.
-export const NAIP_TILES = 'https://apps.geo.fpac.usda.gov/geo-imagery/rest/services/naip/conus_naip/ImageServer/exportImage?bbox={bbox-epsg-3857}&bboxSR=3857&imageSR=3857&size=256,256&format=jpg&bandIds=0,1,2&f=image';
+export const NAIP_TILES = 'https://apps.geo.fpac.usda.gov/geo-imagery/rest/services/naip/conus_naip/ImageServer/exportImage?bbox={bbox-epsg-3857}&bboxSR=3857&imageSR=3857&size=256,256&format=png32&bandIds=0,1,2&f=image';
 const NAIP_CREDIT = '<a href="https://naip-usdaonline.hub.arcgis.com/" target="_blank" rel="noopener">Imagery: USDA NAIP</a>';
 export const arcgisKey = () => globalThis.document?.querySelector('meta[name="rf-arcgis-key"]')?.content?.trim() || '';
 export const USGS_TILES = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}';

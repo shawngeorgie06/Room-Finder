@@ -11,6 +11,7 @@ describe('satellite imagery', () => {
       expect(open.sources.photo.tiles[0]).toContain('apps.geo.fpac.usda.gov');
       expect(open.sources.photo.tiles[0]).toContain('bbox={bbox-epsg-3857}');
       expect(open.sources.photo.tiles[0]).toContain('bandIds=0,1,2');
+      expect(open.sources.photo.tiles[0]).toContain('format=png32'); // missing pixels must reveal USGS
       expect(open.sources.photo.attribution).toContain('USDA NAIP');
       for (const style of [keyed, open]) {
         expect(style.layers.map(l => l.id)).toEqual(['background', 'usgs', 'photo']);
