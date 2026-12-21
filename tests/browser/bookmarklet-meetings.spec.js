@@ -2,7 +2,11 @@ const { test, expect } = require('@playwright/test');
 const fs = require('node:fs');
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../../bookmarklet/install.html'), 'utf8');
-const parser = source.slice(source.indexOf('function parseSectionsHTML('), source.indexOf('const captured={}'));
+// Decode the enclosing template exactly as the installer does.
+const template = source.slice(source.indexOf('const src = '), source.indexOf("document.getElementById('bm-link')"));
+const generated = new Function('location', template + ';return src;')({origin:'https://rooms.example'});
+new Function(generated); // the installed bookmarklet must compile
+const parser = generated.slice(generated.indexOf('function parseSectionsHTML('), generated.indexOf('const captured={}'));
 const section = (days, times, rooms) => '<h4 id="TEST 101">TEST 101 - Example</h4><table><tr>' + ['001','12345',days,times,rooms,'Open','30','10','Example','Face-to-Face','3','',''].map(c=>`<td>${c}</td>`).join('') + '</tr></table>';
 test('meeting lines preserve different times, rooms and empty slots', async ({ page }) => {
   const cases = [
@@ -19,4 +23,21 @@ test('ambiguous meeting columns stop extraction', async ({page})=>{
   const html=section('M<br>W','1:00 PM - 2:00 PM<br>2:00 PM - 3:00 PM<br>3:00 PM - 4:00 PM','CKB 101');
   const error=await page.evaluate(({parser,html})=>{const term='202710';try{eval('('+parser+')')(html);return null}catch(e){return e.message}},{parser,html});
   expect(error).toContain('Meeting columns do not align');
+});
+test('a rejected subject prevents publishing even if earlier subjects succeeded', async ({page})=>{
+  const handler=generated.slice(generated.indexOf('XMLHttpRequest.prototype.send=function'),generated.indexOf('/* ── 4.'));
+  const guard=generated.slice(generated.indexOf('if(extractionError||missing.length)'),generated.indexOf('/* Dedupe:'));
+  const result=await page.evaluate(({handler,guard})=>{
+    const captured={};let currentSubj='BAD',resolveCapture=()=>{released=true},released=false,extractionError=null;
+    const origSend=()=>{};let callback;
+    class XMLHttpRequest {addEventListener(name,fn){callback=fn}}
+    const parseSectionsHTML=()=>{throw new Error('Meeting columns do not align')};
+    eval(handler);
+    const xhr=new XMLHttpRequest();xhr.__u='virtualDomains';xhr.responseText=JSON.stringify([{SECTIONS_TABLE:'bad'}]);xhr.send();callback();
+    const missing=[],allRows=[{COURSE:'Earlier successful subject'}];let warned=false;
+    const alert=()=>{warned=true};
+    const continued=eval('(function(){'+guard+';return true})()');
+    return {released,warned,continued:!!continued,error:!!extractionError};
+  },{handler,guard});
+  expect(result).toEqual({released:true,warned:true,continued:false,error:true});
 });
