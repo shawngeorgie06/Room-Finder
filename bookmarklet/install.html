@@ -280,10 +280,22 @@ function parseSectionsHTML(html){
         const tds=[...tr.querySelectorAll("td")];
         if(tds.length<12)continue; /* header row is <th>-only */
         const txt=n=>(tds[n]?tds[n].textContent.trim():"");
-        out.push({
+        // Preserve empty meeting slots: filtering blanks would shift rooms onto
+        // the wrong times. A single cell may apply to every meeting.
+        const lines=n=>{
+          const copy=tds[n].cloneNode(true);
+          copy.querySelectorAll("br").forEach(br=>br.replaceWith("\n"));
+          return copy.textContent.split("\n").map(v=>v.trim());
+        };
+        const meetings=[2,3,4].map(lines);
+        const count=Math.max(...meetings.map(v=>v.length));
+        if(meetings.some(v=>v.length!==1&&v.length!==count)){
+          throw new Error("Meeting columns do not align; export stopped to avoid incorrect room times.");
+        }
+        for(let i=0;i<count;i++)out.push({
           TERM:term,COURSE:course,TITLE:title,
-          SECTION:txt(0),CRN:txt(1),DAYS:txt(2),TIMES:txt(3),
-          LOCATION:txt(4),STATUS:txt(5),MAX:txt(6),NOW:txt(7),
+          SECTION:txt(0),CRN:txt(1),DAYS:meetings[0][i]??meetings[0][0],TIMES:meetings[1][i]??meetings[1][0],
+          LOCATION:meetings[2][i]??meetings[2][0],STATUS:txt(5),MAX:txt(6),NOW:txt(7),
           INSTRUCTOR:txt(8),INSTRUCTION_METHOD:txt(9),
           CREDITS:txt(10),INFO_LINK:"",COMMENTS:txt(12)
         });
