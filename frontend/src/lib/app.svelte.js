@@ -9,7 +9,7 @@ import { readURL, writeURL, normalizeQuery } from './urlstate.js';
 import { readPins, writePins, togglePin as toggle, pinKey, savedRooms } from './pins.js';
 import { announce } from './announce.js';
 import { clockFromHHMM, duration, stamp, toMinutes } from './time.js';
-import { DEFAULT_SOON, byMostFree, fitsQuery, freeRestOfDay } from './status.js';
+import { DEFAULT_SOON, byMostFree, fitsQuery, freeCount, freeRestOfDay } from './status.js';
 
 export const REFRESH_MS = 60_000;
 
@@ -185,7 +185,7 @@ export function setBuildingFilter(code) {
   const query = normalizeQuery({ ...app.query, building: code });
   // A quick filter still waiting for its answer can be undone in this building too.
   if (pendingSpan?.key === queryKey(app.query)) {
-    pendingSpan = { ...pendingSpan, prev: normalizeQuery({ ...pendingSpan.prev, building: code }), key: queryKey(query) };
+    pendingSpan = { ...pendingSpan, key: queryKey(query) };
   }
   store.setTarget({ query });
 }
@@ -242,8 +242,27 @@ export function currentSpan(query = app.query) {
 /** The quick-filter error, only while its query is the one on screen. */
 export const currentSpanError = () => (app.spanError && app.spanErrorFor === queryKey(app.query) ? app.spanError : '');
 // A quick filter the server then rejects (a live window that ended at the
-// clock boundary) is undone: the filter that was showing comes back.
-let pendingSpan = null;
+// clock boundary) is undone: the length of the last confirmed answer comes back,
+// and the day, start time and building stay as they are.
+let pendingSpan = null; // { key: the query it asked, length: { until, for }, allDay }
+
+/** The campus clock (server-corrected), HH:MM. */
+const campusNow = () => R.campusTime(new Date(Date.now() + (app.data.offset ?? 0))).at;
+
+/** Whether a length still fits in the day from the query's start. */
+function lengthFits(query) {
+  const start = toMinutes(query.at || campusNow());
+  if (start === null) return true;
+  return query.until ? toMinutes(query.until) > start : start + (query.for || 0) <= 24 * 60;
+}
+
+/** The count on screen, in words: the map counts the campus, the list what it shows. */
+function freeSentence() {
+  const building = app.view === 'dashboard' ? '' : app.shown?.query.building;
+  const n = app.view === 'dashboard' ? app.buildings.reduce((sum, b) => sum + freeCount(b), 0) : app.freeRooms.length;
+  return `${n} ${n === 1 ? 'room' : 'rooms'} free${app.freeAllDay ? ' for the rest of the day' : ''}`
+    + `${building ? ` in ${building}` : ''}.`;
+}
 
 function spanFail(message, query = app.query) {
   app.spanError = message;
@@ -259,7 +278,7 @@ export function setSpan(id) {
   if (id === '60') base.for = 60;
   if (id === 'day') base.until = '23:59';
   // The start is the planned time, or the campus clock (server-corrected) when live.
-  const startAt = base.at || R.campusTime(new Date(Date.now() + (app.data.offset ?? 0))).at;
+  const startAt = base.at || campusNow();
   const start = toMinutes(startAt);
   if (start !== null && base.for && start + base.for > 24 * 60) {
     return spanFail(`Only ${duration(24 * 60 - start)} are left in the day after ${clockFromHHMM(startAt)}. Pick a shorter time or an earlier start.`);
@@ -273,33 +292,38 @@ export function setSpan(id) {
   if (key === queryKey(prev)) { // the query already on screen: nothing to send
     if (app.freeAllDay) {
       app.freeAllDay = false;
-      const n = app.freeRooms.length;
-      announce(`${n} ${n === 1 ? 'room' : 'rooms'} free.`);
+      announce(freeSentence());
     }
     return '';
   }
-  // Undoing a rejection goes back to the last answer the server confirmed, in the building chosen since.
-  const confirmed = normalizeQuery({ ...(store.state.confirmed?.query ?? prev), building: prev.building });
+  const { until, for: minutes } = store.state.confirmed?.query ?? prev;
   const error = applyQuery(base);
   if (error) return spanFail(error);
   app.freeAllDay = false;
-  pendingSpan = { prev: confirmed, key, allDay };
+  pendingSpan = { key, length: { until, for: minutes }, allDay };
   settleSpan(store.state); // refused before any request went out
   return '';
 }
 
 function settleSpan(state) {
-  if (!pendingSpan || state.busy) return;
+  if (!pendingSpan) return;
   const span = pendingSpan;
+  // Another choice since, Back and Forward included, is not ours to undo.
+  if (queryKey(state.target.query) !== span.key) { pendingSpan = null; return; }
+  if (state.busy) return;
+  if (['success', 'empty'].includes(state.phase)) pendingSpan = null; // accepted
+  if (!TERMINAL.has(state.phase)) return; // offline or failed: the answer is still to come
   pendingSpan = null;
-  if (TERMINAL.has(state.phase) && queryKey(state.target.query) === span.key) {
-    queueMicrotask(() => { // outside the store's own notification
-      if (queryKey(store.state.target.query) !== span.key) return; // a newer choice since
-      if (span.allDay) app.freeAllDay = true;
-      store.restore(span.prev, span.key);
-      spanFail('That filter has run out for today, so the previous one is back.', span.prev);
-    });
-  }
+  queueMicrotask(() => { // outside the store's own notification
+    const refused = store.state.target.query;
+    if (queryKey(refused) !== span.key) return; // a newer choice since
+    let query = normalizeQuery({ ...refused, ...span.length });
+    const fits = lengthFits(query); // time has passed: the old length may have run out too
+    if (!fits) query = normalizeQuery({ ...refused, until: '', for: 0 });
+    if (span.allDay) app.freeAllDay = true;
+    store.restore(query, span.key);
+    spanFail(fits ? 'That filter has run out for today, so the previous one is back.' : 'That filter has run out for today, so it was taken off.', query);
+  });
 }
 store.subscribe(settleSpan);
 
@@ -342,13 +366,14 @@ store.subscribe(state => {
   if (state.busy && !state.error) return;
   if (['loading', 'refreshing'].includes(state.phase)) return;
   const c = state.confirmed;
+  const ok = ['success', 'empty'].includes(state.phase);
+  // A new choice is published before its request starts: the answer still held is the last choice's.
+  if (ok && c && queryKey(c.query) !== queryKey(state.target.query)) return;
   const signature = JSON.stringify([state.phase, state.error, queryKey(state.target.query), c?.version,
     c?.roster?.map(r => [r.building, r.room, r.empty, r.matches_requested_window])]);
   if (signature === lastSignature) return;
   lastSignature = signature;
-  const ok = ['success', 'empty'].includes(state.phase);
-  const count = c ? `${c.rooms.length} ${c.rooms.length === 1 ? 'room' : 'rooms'} free.` : '';
-  announce(ok ? `${contextSentence(c, state.target.query)}. ${state.phase === 'empty' ? 'No rooms in this schedule.' : count}`
+  announce(ok ? `${contextSentence(c, state.target.query)}. ${state.phase === 'empty' ? 'No rooms in this schedule.' : freeSentence()}`
     : state.error || 'Could not update rooms.');
 });
 

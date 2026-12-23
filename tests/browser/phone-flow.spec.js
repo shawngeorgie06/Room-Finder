@@ -335,3 +335,140 @@ test('the text and the length bar of a row never run into each other on a phone'
     expect(hits, `at ${width}px`).toEqual([]);
   }
 });
+
+test.describe('a length refused late in the evening', () => {
+  test.use({ fixtureNow: '2026-10-06T03:00:00.000Z' }); // Monday 23:00 Eastern
+  const LATE = [room('CKB', '101', 45), room('CKB', '103', null)];
+  /** The server holds every request for an hour, then finds the hour no longer fits. */
+  const refuseHour = (page, held) => contract(page, {
+    rooms: LATE,
+    intercept: async (route, url) => {
+      if (url.searchParams.get('for') !== '60') return false;
+      await held;
+      await route.fulfill(ended).catch(() => {}); // a request the page has dropped
+      return true;
+    },
+  });
+  const back = page => page.getByRole('alert').filter({ hasText: 'the previous one is back' });
+  const gate = () => { let open; const held = new Promise(resolve => { open = resolve; }); return { held, open }; };
+
+  test('undoing it keeps the start time chosen just before it', async ({ page, appURL }) => {
+    const { held, open } = gate(), live = gate();
+    await contract(page, {
+      rooms: LATE,
+      intercept: async (route, url) => {
+        if (url.pathname === '/api/schedule-info' || url.searchParams.has('at')) return false;
+        if (url.searchParams.get('for') === '60') {
+          await held;
+          await route.fulfill(ended).catch(() => {});
+          return true;
+        }
+        await live.held; // the live answer has not come when the length is chosen
+        return false;
+      },
+    });
+    await ready(page, appURL, `${PLAN}&for=30`);
+    await page.getByRole('button', { name: 'Filters' }).click();
+    await filterSheet(page).getByLabel('Day', { exact: true }).selectOption('');
+    await filterSheet(page).getByLabel('From (Eastern)').fill('');
+    await filterSheet(page).getByRole('button', { name: 'Apply' }).click();
+    await expect(page).not.toHaveURL(/at=13/);
+    await spans(page).getByRole('button', { name: '1h+' }).click();
+    await expect(page).toHaveURL(/for=60/);
+    live.open();
+    open();
+    await expect(back(page)).toBeVisible();
+    await expect(pressed(page)).toHaveText('30m+');
+    await expect(page).not.toHaveURL(/day=|at=/);
+    await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  });
+
+  test('it is still undone after the connection drops and comes back', async ({ page, context, appURL }) => {
+    const { held, open } = gate();
+    await refuseHour(page, held);
+    await ready(page, appURL, '?view=rooms&freeAllDay=1');
+    await spans(page).getByRole('button', { name: '1h+' }).click();
+    await context.setOffline(true);
+    await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'offline');
+    open();
+    await context.setOffline(false);
+    await expect(back(page)).toBeVisible();
+    await expect(pressed(page)).toHaveText('All day');
+    await expect(page).toHaveURL(/freeAllDay=1/);
+    await expect(page.locator('#rooms-list .title')).toHaveText(['103']);
+  });
+
+  test('a length that no longer fits either is dropped, not brought back', async ({ page, context, appURL }) => {
+    const { held, open } = gate();
+    await refuseHour(page, held);
+    await ready(page, appURL, '?view=rooms&for=30');
+    await spans(page).getByRole('button', { name: '1h+' }).click();
+    await context.setOffline(true);
+    await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'offline');
+    await page.clock.setFixedTime(new Date('2026-10-06T03:40:00.000Z')); // 23:40
+    open();
+    await context.setOffline(false);
+    await expect(page.getByRole('alert').filter({ hasText: 'has run out for today' })).toBeVisible();
+    await expect(pressed(page)).toHaveText('Now');
+    await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  });
+
+  test('Back and Forward end the undo: the page in the history stays as it was', async ({ page, appURL }) => {
+    const { held, open } = gate();
+    let first = true; // only the page's first answers come before the end
+    await contract(page, {
+      rooms: LATE,
+      intercept: async (route, url) => {
+        if (first) return false;
+        await held;
+        if (url.searchParams.get('for') !== '60') return false;
+        await route.fulfill(ended).catch(() => {});
+        return true;
+      },
+    });
+    await ready(page, appURL, '?view=rooms&freeAllDay=1');
+    first = false;
+    await page.evaluate(() => { location.hash = 'content'; }); // what "Skip to content" does
+    await spans(page).getByRole('button', { name: '1h+' }).click();
+    await expect(page).toHaveURL(/for=60/);
+    await page.goBack();
+    await expect(page).toHaveURL(/freeAllDay=1/);
+    await page.goForward();
+    await expect(page).toHaveURL(/for=60/);
+    open();
+    await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'window-ended');
+    await expect(page).toHaveURL(/for=60/);
+    await expect(page).not.toHaveURL(/freeAllDay/);
+    await expect(back(page)).toHaveCount(0);
+  });
+
+  test('skipping to the content while it is checked does not lose the undo', async ({ page, appURL }) => {
+    const { held, open } = gate();
+    await refuseHour(page, held);
+    await ready(page, appURL, '?view=rooms&for=30');
+    await spans(page).getByRole('button', { name: '1h+' }).click();
+    await expect(page).toHaveURL(/for=60/);
+    await page.evaluate(() => { location.hash = 'content'; });
+    open();
+    await expect(back(page)).toBeVisible();
+    await expect(pressed(page)).toHaveText('30m+');
+  });
+});
+
+test('the number of free rooms read out is the one on screen', async ({ page, appURL }) => {
+  await contract(page, { rooms: [room('CKB', '101', 45), room('CKB', '103', null), room('FMH', '104', 90)] });
+  const spoken = page.locator('#announcer');
+  await ready(page, appURL, `${PLAN}&freeAllDay=1`);
+  await expect(page.locator('#rooms-count')).toHaveText('1 room free for the rest of the day');
+  await expect(spoken).toContainText('1 room free for the rest of the day.');
+  await page.locator('.chips .chip').filter({ hasText: 'FMH' }).click();
+  await expect(page.locator('#rooms-count')).toHaveText('0 rooms free for the rest of the day in FMH');
+  await expect(spoken).toContainText('0 rooms free for the rest of the day in FMH.');
+  // The map counts the whole campus, whatever building the list is filtered to.
+  await ready(page, appURL, '?day=Monday&at=13:00&freeAllDay=1&building=FMH');
+  await expect(page.locator('.totals')).toHaveText('1 of 3 rooms free');
+  await expect(spoken).toContainText('1 room free for the rest of the day.');
+  await spans(page).getByRole('button', { name: 'At start' }).click();
+  await expect(page.locator('.totals')).toHaveText('3 of 3 rooms free');
+  await expect(spoken).toHaveText('3 rooms free.');
+});
