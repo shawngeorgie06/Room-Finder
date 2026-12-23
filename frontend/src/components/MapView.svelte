@@ -4,7 +4,7 @@
   // that never needs the map), and a row opens that building's full panel, as
   // the Buildings tab did. A pill on the map is the quick look: it swaps the
   // list for the building's card, which links to the same full panel.
-  import { app, openBuilding, openRoom, selectMapBuilding, clearMapBuilding, SPANS, currentSpan, setSpan, contextParts } from '../lib/app.svelte.js';
+  import { app, openBuilding, openRoom, selectMapBuilding, clearMapBuilding, currentSpanError, contextParts, viewRooms } from '../lib/app.svelte.js';
   import { freeCount, fitsQuery, byMostFree, roomStatus, buildingBand } from '../lib/status.js';
   import { buildingPoint, distanceTo, formatDistance, locationQuality, requestLocation, usablePosition, isPositionStale } from '../lib/geo.js';
   import { panelFloor } from '../lib/search.js';
@@ -13,10 +13,10 @@
   import { tick, onMount } from 'svelte';
   import { fly, fade } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
-  import { queryKey } from '../lib/store.js';
   import CampusMap from './CampusMap.svelte';
   import Icon from './Icon.svelte';
   import WhenBar from './WhenBar.svelte';
+  import Spans from './Spans.svelte';
 
   const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
   let map = $state();
@@ -32,9 +32,7 @@
   let tight = $state(false); // phones: too little sheet for a fixed header, so the whole sheet scrolls as one
   let pinFoot = $state(false); // tight, but tall enough that the card's button can stay pinned below
   const problem = $derived(!['ready', 'loading'].includes(status.state));
-  const span = $derived(currentSpan());
-  // A quick-filter error shows only while its query is the one on screen.
-  const spanError = $derived(app.spanError && app.spanErrorFor === queryKey(app.query) ? app.spanError : '');
+  const spanError = $derived(currentSpanError());
   const reduced = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   const wideQuery = globalThis.matchMedia?.('(min-width: 900px)');
   let isWide = $state(!!wideQuery?.matches);
@@ -217,7 +215,6 @@
     (shown ? pill : row || panel?.querySelector('.l-head h2'))?.focus();
     launcher = null;
   }
-  function pick(id) { setSpan(id); }
   // When the warning goes (a retry starting, or the map recovering on its own)
   // and its Retry button had focus, focus lands on the active map style.
   // Focus is tracked as it moves (focusin, and focusout to somewhere else), since
@@ -266,11 +263,7 @@
     <div class="bar card">
       <WhenBar compact />
       <span class="rule" aria-hidden="true"></span>
-      <div class="spans" role="group" aria-label="Free for">
-        {#each SPANS as s (s.id)}
-          <button type="button" aria-pressed={span === s.id} onclick={() => pick(s.id)}>{s.id === 'now' && parts.preview ? 'At start' : s.label}</button>
-        {/each}
-      </div>
+      <Spans />
     </div>
     {#if spanError}<p class="card note" role="alert" transition:fade={{ duration: motion(150) }}>{spanError}</p>{/if}
     {#if isWide}<div class="modes card">{@render modes()}</div>{/if}
@@ -279,6 +272,7 @@
 
   <div class="card panel" bind:this={panel}>
     <div class="sheet-top">
+      <button type="button" class="btn small quiet to-rooms" data-focus-key="view-rooms" onclick={viewRooms}><Icon name="rooms" size={18} />View rooms</button>
       <button type="button" class="handle" aria-expanded={!collapsed} onclick={() => (collapsed = !collapsed)}>
         <span class="grip" aria-hidden="true"></span>
         <span class="sr-only">{collapsed ? 'Show the building list' : 'Show the whole map'}</span>
@@ -326,7 +320,7 @@
                 <li><button type="button" class="b-room" onclick={() => openRoom(r.building, r.room)} aria-label="Room {r.room}, {s.text}. Open schedule.">
                   <span class="mono num-room">{r.room}</span>
                   <span class="meta">{floorWord(panelFloor(r))}{r.capacity ? ` · Cap ${r.capacity}` : ''}</span>
-                  <span class="until {s.kind}">{s.kind === 'free' && r.minutes_until_next === null ? 'Until close' : s.short}</span>
+                  <span class="until {s.kind}">{#if s.detail}<strong class="mono">{s.detail}</strong>{' '}{/if}{s.short}</span>
                 </button></li>
               {/each}
             </ul>
@@ -419,14 +413,6 @@
 
   .bar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; max-width: 100%; padding: 5px 6px; }
   .rule { width: 1px; height: 20px; background: var(--line); }
-  .spans { display: flex; gap: 2px; }
-  .spans button {
-    min-height: 34px; padding: 0 11px; border: 0; border-radius: 9px; background: transparent;
-    color: var(--text-2); font-size: 13px; font-weight: 600; white-space: nowrap;
-  }
-  .spans button:hover { background: var(--surface-2); color: var(--text); }
-  .spans button[aria-pressed='true'] { background: var(--ink); color: var(--on-ink); }
-  @media (prefers-color-scheme: dark) { .spans button[aria-pressed='true'] { background: var(--text); color: var(--bg); } }
   .note { display: flex; align-items: center; gap: 10px; margin: 0; padding: 8px 12px; font-size: 13px; }
   .map-status { background: var(--soon-soft); }
   .map-status p { margin: 0; flex: 1; }
@@ -435,7 +421,7 @@
   .panel {
     position: absolute; z-index: 1002; left: 0; right: 0; bottom: 0; height: var(--sheet-h, 52%);
     display: flex; flex-direction: column; overflow: hidden;
-    border-radius: 18px 18px 0 0; border-bottom: 0; transition: height 0.32s cubic-bezier(0.2, 0.8, 0.2, 1);
+    border-width: 0; border-radius: 18px 18px 0 0; box-shadow: 0 -1px 0 var(--line), var(--shadow); transition: height 0.32s cubic-bezier(0.2, 0.8, 0.2, 1);
   }
   .collapsed .panel { height: 44px; }
   /* Zoom buttons and credits sit above the sheet, never under it. */
@@ -449,8 +435,10 @@
   .cramped:not(.collapsed) :global(.maplibregl-ctrl-bottom-left),
   .covered:not(.collapsed) :global(.maplibregl-ctrl-bottom-right), .covered:not(.collapsed) :global(.maplibregl-canvas-container) { visibility: hidden; }
   .covered:not(.collapsed) { background: var(--surface-2); }
-  /* Handle in the middle column, the style switch in the right one: separate hit areas. */
-  .sheet-top { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; flex: none; min-height: 30px; padding: 4px 10px 0; }
+  /* The way to the room list, the handle and the style switch: separate hit areas. */
+  .sheet-top { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; flex: none; min-height: 44px; padding: 0 10px 0 4px; }
+  .to-rooms { grid-column: 1; justify-self: start; min-height: 44px; padding: 0 8px; white-space: nowrap; }
+  .to-rooms:focus-visible { outline-offset: -4px; } /* the sheet clips a ring outside it */
   .handle { grid-column: 2; display: grid; place-items: center; width: 52px; height: 28px; border: 0; background: transparent; padding: 0; }
   .sheet-top .modes.inline { grid-column: 3; justify-self: end; }
   .sheet-note { padding: 6px 10px 0; }
@@ -526,7 +514,8 @@
   .b-room:hover { background: var(--surface-2); }
   .num-room { font-size: 15px; font-weight: 700; min-width: 3.2em; }
   .meta { flex: 1; min-width: 0; font-size: 13px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .until { flex: none; font-size: 13px; color: var(--text-2); }
+  .until { flex: none; font-size: 13px; color: var(--text-2); text-align: right; }
+  .until strong { display: block; font-size: 15px; font-weight: 700; color: var(--text); }
   .until.soon { color: var(--soon); }
   .none { margin: 0; padding: 14px 16px; font-size: 14px; }
   .b-foot { flex: none; padding: 10px 12px 12px; border-top: 1px solid var(--line); }
@@ -546,7 +535,6 @@
     .check { font-size: 15px; }
     .num-room { font-size: 16px; }
     .meta, .until { font-size: 14px; }
-    .spans button { font-size: 14px; min-height: 36px; }
     .modes.inline button { min-height: 32px; padding: 0 10px; font-size: 13px; }
     /* The bar stops above the sheet; long notices on a short screen scroll in it. */
     .top { max-height: calc(100% - var(--sheet-h, 52%) - 20px); overflow-y: auto; overscroll-behavior: contain; }
@@ -560,7 +548,7 @@
     .bar { flex: 0 1 auto; min-width: 0; }
     .stacked .top { left: 16px; max-height: calc(100% - 200px); overflow-y: auto; overscroll-behavior: contain; } /* the panel below keeps room */
     .stacked .panel { top: var(--stack-top, 84px); max-height: calc(100% - var(--stack-top, 84px) - 16px); }
-    .panel { left: 16px; right: auto; top: 16px; bottom: auto; width: 344px; height: auto; max-height: calc(100% - 32px); border-radius: 14px; border-bottom: 1px solid var(--line); }
+    .panel { left: 16px; right: auto; top: 16px; bottom: auto; width: 344px; height: auto; max-height: calc(100% - 32px); border-width: 1px; border-radius: 14px; box-shadow: var(--shadow); }
     .sheet-top { display: none; }
     .collapsed .panel { height: auto; }
     .collapsed .panel > section { visibility: visible; }

@@ -68,6 +68,11 @@
   .clock { font-size: 36px; font-weight: 800; line-height: 1; letter-spacing: -0.03em; order: 1; }
   .tz { font-size: 12px; font-weight: 700; letter-spacing: 0.06em; color: rgb(247 244 236 / 0.5); order: 3; }
   .window { grid-column: 1 / -1; grid-row: 3; font-size: 15px; color: rgb(247 244 236 / 0.85); }
+  /* Phones: the length shares the first line, so choosing one never moves the results. */
+  @media (max-width: 899px) {
+    .when:not(.compact) .lead { grid-row: 1; }
+    .when:not(.compact) .window { grid-row: 1; justify-self: end; max-width: calc(100% - 124px); font-size: 14px; line-height: 1.2; text-align: right; }
+  }
   .change {
     grid-column: 2; grid-row: 2; display: inline-flex; align-items: center; gap: 2px;
     font-size: 14px; font-weight: 600; color: var(--on-ink); opacity: 0.75;

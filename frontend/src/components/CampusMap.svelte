@@ -170,10 +170,16 @@
     touched = false;
   }
   /** Glide to a building, keeping it in the part of the map the panel leaves visible. */
-  export function focusBuilding(code) {
+  export function focusBuilding(code, animate = true) {
     const m = markers.find(x => x.code === code);
     if (!map || !m) return;
-    map.easeTo({ center: m.at, zoom: Math.max(map.getZoom(), 17), padding: padding(), duration: reduced() ? 0 : 650, easing: t => 1 - (1 - t) ** 3 });
+    map.easeTo({ center: m.at, zoom: Math.max(map.getZoom(), 17), padding: padding(), duration: animate && !reduced() ? 650 : 0, easing: t => 1 - (1 - t) ** 3 });
+  }
+
+  /** The first look: the campus, or the building already chosen when the map opened. */
+  function frame() {
+    refit(false);
+    if (selected) focusBuilding(selected, false);
   }
 
   // ── Loading ──
@@ -303,7 +309,7 @@
     // first frame, whatever the basemap does (stalls, fails, switches).
     draw();
     if (camera) { map.jumpTo(camera); camera = null; }
-    else if (!fitted && buildings.length) refit(false);
+    else if (!fitted && buildings.length) frame();
     return true;
   }
 
@@ -333,7 +339,7 @@
     };
   });
 
-  $effect(() => { buildings; if (map) { draw(); if (!fitted && buildings.length) refit(false); } });
+  $effect(() => { buildings; if (map) { draw(); if (!fitted && buildings.length) frame(); } });
   $effect(() => { mark(selected); });
   let shownMode = null; // the style on screen; set on first run, a later change restyles
   $effect(() => { const next = mode; if (shownMode !== null && next !== shownMode && map) load(); shownMode = next; });

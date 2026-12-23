@@ -1,6 +1,7 @@
 // UI state and actions. Data comes only from the store; this module decides
 // what the user asked for (view, filters, open room/building, pins) and keeps
 // the URL in step.
+import { tick } from 'svelte';
 import { R } from './shared.js';
 import { createStore, visible, TERMINAL, queryKey } from './store.js';
 import { createEngineSource } from './engine-source.js';
@@ -90,6 +91,61 @@ export function setView(view) {
   if (view === 'rooms' && app.searchOpen) app.searchOpen = false;
 }
 
+// ── Between the room list and the map (phones, where one hides the other) ──
+// The chosen time stays as it is, and so does the building being looked at.
+let listSpot = null; // where the list was left: { key, y, room, top }
+const listKey = () => JSON.stringify([queryKey(app.query), app.saved, app.freeAllDay]);
+
+/** The first room in view and its height on the screen. Rows off screen only have
+    an estimated height, so a page offset alone would come back to another row. */
+function leaveList() {
+  const row = [...document.querySelectorAll('#rooms-list [data-room-key]')].find(el => el.getBoundingClientRect().bottom > innerHeight / 3);
+  listSpot = { key: listKey(), y: scrollY, room: row?.dataset.roomKey, top: row?.getBoundingClientRect().top };
+}
+
+/** Back to that room; its neighbours take their real height a frame later. */
+function returnToList() {
+  if (listSpot?.key !== listKey()) return scrollTo(0, 0);
+  const { y, room, top } = listSpot;
+  const align = frames => {
+    const row = room && document.querySelector(`#rooms-list [data-room-key="${CSS.escape(room)}"]`);
+    if (row) scrollBy(0, row.getBoundingClientRect().top - top);
+    if (row && frames) requestAnimationFrame(() => align(frames - 1));
+  };
+  scrollTo(0, y);
+  if (y) align(2);
+}
+
+/** Keyboard and screen-reader focus follows to the button that leads back. */
+async function focusSwitch(key) {
+  await tick();
+  document.querySelector(`[data-focus-key="${key}"]`)?.focus({ preventScroll: true });
+}
+
+/** From the list to the map; a list filtered to one building opens its card. */
+export function viewMap() {
+  const code = app.saved ? '' : app.query.building;
+  const known = app.buildings.some(b => b.building === code);
+  leaveList();
+  setView('dashboard');
+  if (known) selectMapBuilding(code);
+  announce(known ? `Map, showing ${buildingName(code) || code}.` : 'Map of campus.');
+  return focusSwitch('view-rooms');
+}
+
+/** From the map to the list; an open building card filters the list to it. */
+export async function viewRooms() {
+  const code = app.mapBuilding;
+  setView('rooms');
+  if (code) {
+    app.saved = false;
+    if (app.query.building !== code) setBuildingFilter(code);
+  }
+  announce(app.saved ? 'Saved rooms.' : app.query.building ? `Free rooms in ${buildingName(app.query.building) || app.query.building}.` : 'Free rooms.');
+  await focusSwitch('view-map');
+  returnToList();
+}
+
 /** Validate a draft and commit it; returns an error message or ''. */
 export function applyQuery(draft) {
   const query = normalizeQuery(draft);
@@ -137,7 +193,7 @@ export function clearMapBuilding() {
   if (!app.building) store.setTarget({ building: '' });
 }
 
-/** The map's quick filters: free from the start time, for 30 or 60 minutes, or until 11:59 PM. */
+/** The quick filters on the map and the room list: free from the start time, for 30 or 60 minutes, or until 11:59 PM. */
 export const SPANS = [
   { id: 'now', label: 'Now' },
   { id: '30', label: '30m+' },
@@ -151,6 +207,8 @@ export function currentSpan(query = app.query) {
   if (query.for === 60) return '60';
   return query.for ? '' : 'now';
 }
+/** The quick-filter error, only while its query is the one on screen. */
+export const currentSpanError = () => (app.spanError && app.spanErrorFor === queryKey(app.query) ? app.spanError : '');
 // A quick filter the server then rejects (a live window that ended at the
 // clock boundary) is undone: the filter that was showing comes back.
 let pendingSpan = null;

@@ -25,6 +25,10 @@ Live at: [https://njit-commuters-room-finder.onrender.com](https://njit-commuter
 
 **Navigation**
 - Campus tab: a text-free vector map (MapLibre GL, OpenFreeMap tiles of OpenStreetMap data) with each building's free count, beside the building list
+- Rooms tab: free rooms ordered by time until the next class (saved rooms first), with that
+  time in one column to compare. The same Now / 30m+ / 1h+ / All day choices as the map
+- Phones: "View map" and "View rooms" switch between the list and the map, keeping the
+  chosen time and building
 - Per-building room grid, grouped by floor. A floor recorded in
   `data/campus_metadata.json` wins; otherwise the panel groups by room number (first
   digit, `G`/`B` prefixes are ground). Floor *search* still matches recorded floors only,

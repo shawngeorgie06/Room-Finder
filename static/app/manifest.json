@@ -31,7 +31,7 @@
     "isDynamicEntry": true
   },
   "src/main.js": {
-    "file": "assets/main-CNS2NWGt.js",
+    "file": "assets/main-BA-LD2iW.js",
     "name": "main",
     "src": "src/main.js",
     "isEntry": true,
@@ -40,7 +40,7 @@
       "../node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs?url"
     ],
     "css": [
-      "assets/main-3bCzOW8j.css"
+      "assets/main-JY20kpaR.css"
     ],
     "assets": [
       "assets/overpass-latin-wght-normal-qAR8M_co.woff2",
