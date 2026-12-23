@@ -527,14 +527,31 @@ test('a count is read out for the filter, the saved rooms and the map card on sc
   await filterSheet(page).getByRole('button', { name: 'Apply' }).click();
   await expect(count).toHaveText('2 rooms free for the rest of the day');
   await expect(spoken).toHaveText('2 rooms free for the rest of the day.');
+  await page.getByRole('button', { name: 'Save CKB 103' }).click();
+  await page.getByRole('button', { name: /^Saved/ }).click();
+  await expect(count).toHaveText('1 saved room');
+  await expect(spoken).toHaveText('1 saved room.');
   // Saved rooms, from a link.
   await ready(page, appURL, `${PLAN}&saved=1`);
-  await expect(count).toHaveText('0 saved rooms');
-  await expect(spoken).toContainText('0 saved rooms.');
+  await expect(count).toHaveText('1 saved room');
+  await expect(spoken).toContainText('1 saved room.');
   // The map with a building's card open: that building, not the campus.
   await ready(page, appURL, `${PLAN}&building=CKB`);
   await viewMap(page).click();
   await expect(card(page).locator('.open')).toHaveText('2 open');
   await spans(page).getByRole('button', { name: '30m+' }).click();
   await expect(spoken).toContainText('2 rooms free in CKB.');
+});
+
+test('a live refresh announces a changed rest-of-day count', async ({ page, appURL }) => {
+  await page.clock.install({ time: new Date('2026-10-05T17:00:00Z') });
+  let minutes = 45;
+  await contract(page, { rooms: () => [room('CKB', '101', minutes)] });
+  await ready(page, appURL, '?view=rooms&freeAllDay=1');
+  const count = page.locator('#rooms-count'), spoken = page.locator('#announcer');
+  await expect(spoken).toContainText('0 rooms free for the rest of the day.');
+  minutes = null;
+  await page.clock.fastForward(60001);
+  await expect(count).toHaveText('1 room free for the rest of the day');
+  await expect(spoken).toContainText('1 room free for the rest of the day.');
 });

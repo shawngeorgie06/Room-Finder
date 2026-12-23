@@ -401,11 +401,12 @@ store.subscribe(state => {
   const ok = ['success', 'empty'].includes(state.phase);
   // A new choice is published before its request starts: the answer still held is the last choice's.
   if (ok && c && queryKey(c.query) !== queryKey(state.target.query)) return;
-  const signature = JSON.stringify([state.phase, state.error, queryKey(state.target.query), c?.version,
+  const count = state.phase === 'success' ? roomCount() : '';
+  const signature = JSON.stringify([state.phase, state.error, queryKey(state.target.query), c?.version, count,
     c?.roster?.map(r => [r.building, r.room, r.empty, r.matches_requested_window])]);
   if (signature === lastSignature) return;
   lastSignature = signature;
-  announce(ok ? `${contextSentence(c, state.target.query)}. ${state.phase === 'empty' ? 'No rooms in this schedule.' : `${roomCount()}.`}`
+  announce(ok ? `${contextSentence(c, state.target.query)}. ${count ? `${count}.` : 'No rooms in this schedule.'}`
     : state.error || 'Could not update rooms.');
 });
 

@@ -24,8 +24,9 @@
   const spanError = $derived(currentSpanError());
 
   function setSaved(on) {
+    if (app.saved === on) return;
     app.saved = on;
-    announce(on ? 'Showing saved rooms.' : 'Showing free rooms.');
+    announce(app.shown ? `${roomCount()}.` : on ? 'Showing saved rooms.' : 'Showing free rooms.');
   }
   let countLine = $state(), chipRow = $state();
   // An empty list's button goes away with it: focus lands on the new count.
