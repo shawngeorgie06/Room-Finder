@@ -559,7 +559,7 @@ test('a live refresh announces a changed rest-of-day count', async ({ page, appU
 test('Saved announces its count before loading and stays quiet on an unchanged refresh', async ({ page, appURL }) => {
   await page.clock.install({ time: new Date('2026-10-05T17:00:00Z') });
   let release;
-  const held = new Promise(resolve => { release = resolve; });
+  let held = new Promise(resolve => { release = resolve; });
   await contract(page, { intercept: async () => { await held; return false; } });
   await page.goto(`${appURL}/?view=rooms`, { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: /^Saved/ }).click();
@@ -570,9 +570,16 @@ test('Saved announces its count before loading and stays quiet on an unchanged r
   await ready(page, appURL);
   await page.getByRole('button', { name: /^Saved/ }).click();
   await expect(spoken).toHaveText('0 saved rooms.');
-  const refresh = page.waitForResponse(response => new URL(response.url()).pathname === '/api/rooms/all');
+  await spoken.evaluate(region => {
+    window.savedAnnouncements = [];
+    new MutationObserver(() => window.savedAnnouncements.push(region.textContent))
+      .observe(region, { childList: true, subtree: true, characterData: true });
+  });
+  held = new Promise(resolve => { release = resolve; });
   await page.clock.fastForward(60001);
-  await (await refresh).finished();
-  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
-  await expect(spoken).toHaveText('0 saved rooms.');
+  const status = page.locator('#data-status');
+  await expect(status).toHaveAttribute('data-state', 'refreshing');
+  release();
+  await expect(status).toHaveAttribute('data-state', 'success');
+  expect(await page.evaluate(() => window.savedAnnouncements)).toEqual([]);
 });
