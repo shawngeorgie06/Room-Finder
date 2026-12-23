@@ -136,7 +136,8 @@ function showFocus(row) {
   if (button?.dataset.focusKey !== 'view-map') return;
   const { top, bottom } = button.getBoundingClientRect();
   const { scrollMarginTop, scrollMarginBottom } = getComputedStyle(button); // the bars pinned over the page
-  if (top >= parseFloat(scrollMarginTop) && bottom <= innerHeight - parseFloat(scrollMarginBottom)) return;
+  // The browser rounds the scroll, so a button it has just brought into view can sit a fraction past its margin.
+  if (top >= parseFloat(scrollMarginTop) - 1 && bottom <= innerHeight - parseFloat(scrollMarginBottom) + 1) return;
   const target = row?.querySelector('.row') ?? button;
   target.focus({ preventScroll: true });
   target.scrollIntoView({ block: 'nearest' });

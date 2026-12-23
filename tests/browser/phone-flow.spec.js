@@ -270,9 +270,10 @@ for (const [width, height] of [[667, 375], [568, 320]]) {
     await page.keyboard.press('Enter');
     await expect(viewRooms(page)).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(viewMap(page)).toBeFocused();
-    await expect.poll(clear).toBe(true);
+    await expect(viewMap(page)).toBeVisible();
     await frames(); // the return settles over two frames
+    await expect(viewMap(page)).toBeFocused(); // it was in sight, so it keeps focus
+    await expect.poll(clear).toBe(true);
     // Left far down the list: the button has scrolled away, so a room there takes focus.
     await page.evaluate(() => window.scrollTo(0, 1500));
     await frames();
