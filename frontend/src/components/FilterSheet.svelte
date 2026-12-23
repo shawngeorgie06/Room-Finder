@@ -1,6 +1,6 @@
 <script>
   // A draft of the query: nothing is committed until Apply validates it.
-  import { app, applyQuery } from '../lib/app.svelte.js';
+  import { app, applyFilters } from '../lib/app.svelte.js';
   import { DAYS } from '../lib/shared.js';
   import { DEFAULT_SOON } from '../lib/status.js';
   import Sheet from './Sheet.svelte';
@@ -16,15 +16,14 @@
 
   const close = () => { app.filtersOpen = false; };
   function apply() {
-    const message = applyQuery({ ...app.query, day, at, until, for: Number(minutes) });
+    const message = applyFilters({ ...app.query, day, at, until, for: Number(minutes) },
+      { soon: Number(soon) || DEFAULT_SOON, freeAllDay });
     error = message;
     if (message) {
       const target = message.includes('after') ? 'until' : message.includes('duration') ? 'for' : 'at';
       fields[target]?.focus();
       return;
     }
-    app.soon = Number(soon) || DEFAULT_SOON;
-    app.freeAllDay = freeAllDay;
     close();
   }
   function reset() {

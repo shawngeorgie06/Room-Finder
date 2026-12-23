@@ -40,7 +40,7 @@ async function contract(page, options = {}) {
     else if (url.pathname === '/api/buildings') data = [...new Set(roster.map(r => r.building))].map(building => {
       const list = roster.filter(r => r.building === building), free = list.filter(r => r.empty).length;
       return { building, total_rooms: list.length, empty_rooms: free, occupied_rooms: list.length - free, occupancy_pct: (list.length - free) / list.length * 100,
-        matching_rooms: list.filter(r => r.matches_requested_window).length, building_metadata: { name: `${building} Hall`, coordinates: null } };
+        matching_rooms: list.filter(r => r.matches_requested_window).length, building_metadata: { name: `${building} Hall`, coordinates: options.coordinates?.[building] ?? null } };
     });
     else if (url.pathname === '/api/room/schedule') {
       const room = roster.find(r => r.building === url.searchParams.get('building') && r.room === url.searchParams.get('room'));
