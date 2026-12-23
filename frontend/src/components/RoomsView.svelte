@@ -1,5 +1,5 @@
 <script>
-  import { app, setBuildingFilter, copyText, currentSpan, currentSpanError, setSpan, setFreeAllDay, roomCount, editFilters, viewMap } from '../lib/app.svelte.js';
+  import { app, setBuildingFilter, copyText, currentSpan, currentSpanError, setSpan, setFreeAllDay, setSaved, roomCount, editFilters, viewMap } from '../lib/app.svelte.js';
   import { announce } from '../lib/announce.js';
   import { TERMINAL_PHASE } from '../lib/status-text.js';
   import { freeCount, byMostFree } from '../lib/status.js';
@@ -23,11 +23,6 @@
   const count = $derived(roomCount());
   const spanError = $derived(currentSpanError());
 
-  function setSaved(on) {
-    if (app.saved === on) return;
-    app.saved = on;
-    announce(app.shown ? `${roomCount()}.` : on ? 'Showing saved rooms.' : 'Showing free rooms.');
-  }
   let countLine = $state(), chipRow = $state();
   // An empty list's button goes away with it: focus lands on the new count.
   async function widen(change) {

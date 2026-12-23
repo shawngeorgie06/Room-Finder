@@ -291,7 +291,16 @@ export function roomCount() {
 }
 /** Read the count out after a change that asks the server nothing new. */
 function sayCount() {
-  if (app.shown) announce(`${roomCount()}.`);
+  if (!app.shown && !(app.view === 'rooms' && app.saved)) return;
+  lastCount = roomCount();
+  announce(`${lastCount}.`);
+}
+
+export function setSaved(on) {
+  if (app.saved === on) return;
+  app.saved = on;
+  if (on || app.shown) sayCount();
+  else announce('Showing free rooms.');
 }
 
 function spanFail(message, query = app.query) {
@@ -394,6 +403,7 @@ export async function copyText(text) {
 
 // ── Announcements: once per meaningful change ──────────────────────────────
 let lastSignature = '';
+let lastCount = '';
 store.subscribe(state => {
   if (state.busy && !state.error) return;
   if (['loading', 'refreshing'].includes(state.phase)) return;
@@ -402,10 +412,11 @@ store.subscribe(state => {
   // A new choice is published before its request starts: the answer still held is the last choice's.
   if (ok && c && queryKey(c.query) !== queryKey(state.target.query)) return;
   const count = state.phase === 'success' ? roomCount() : '';
-  const signature = JSON.stringify([state.phase, state.error, queryKey(state.target.query), c?.version, count,
+  const signature = JSON.stringify([state.phase, state.error, queryKey(state.target.query), c?.version,
     c?.roster?.map(r => [r.building, r.room, r.empty, r.matches_requested_window])]);
-  if (signature === lastSignature) return;
+  if (signature === lastSignature && count === lastCount) return;
   lastSignature = signature;
+  lastCount = count;
   announce(ok ? `${contextSentence(c, state.target.query)}. ${count ? `${count}.` : 'No rooms in this schedule.'}`
     : state.error || 'Could not update rooms.');
 });

@@ -555,3 +555,24 @@ test('a live refresh announces a changed rest-of-day count', async ({ page, appU
   await expect(count).toHaveText('1 room free for the rest of the day');
   await expect(spoken).toContainText('1 room free for the rest of the day.');
 });
+
+test('Saved announces its count before loading and stays quiet on an unchanged refresh', async ({ page, appURL }) => {
+  await page.clock.install({ time: new Date('2026-10-05T17:00:00Z') });
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await contract(page, { intercept: async () => { await held; return false; } });
+  await page.goto(`${appURL}/?view=rooms`, { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: /^Saved/ }).click();
+  const spoken = page.locator('#announcer');
+  await expect(page.locator('#rooms-count')).toHaveText('0 saved rooms');
+  await expect(spoken).toHaveText('0 saved rooms.');
+  release();
+  await ready(page, appURL);
+  await page.getByRole('button', { name: /^Saved/ }).click();
+  await expect(spoken).toHaveText('0 saved rooms.');
+  const refresh = page.waitForResponse(response => new URL(response.url()).pathname === '/api/rooms/all');
+  await page.clock.fastForward(60001);
+  await (await refresh).finished();
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  await expect(spoken).toHaveText('0 saved rooms.');
+});
