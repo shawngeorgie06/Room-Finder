@@ -400,6 +400,21 @@ test.describe('a length refused late in the evening', () => {
     await expect(page.locator('#rooms-list .title')).toHaveText(['103']);
   });
 
+  test('a refused length keeps a newer rest-of-day filter choice', async ({ page, appURL }) => {
+    const { held, open } = gate();
+    await refuseHour(page, held);
+    await ready(page, appURL, '?view=rooms&freeAllDay=1');
+    await spans(page).getByRole('button', { name: '1h+' }).click();
+    await expect(page).toHaveURL(/for=60/);
+    await page.getByRole('button', { name: 'Filters' }).click();
+    await expect(filterSheet(page).getByLabel('Only rooms free for the rest of the day')).not.toBeChecked();
+    await filterSheet(page).getByRole('button', { name: 'Apply' }).click();
+    open();
+    await expect(back(page)).toBeVisible();
+    await expect(pressed(page)).toHaveText('Now');
+    await expect(page).not.toHaveURL(/freeAllDay/);
+  });
+
   test('a length that no longer fits either is dropped, not brought back', async ({ page, context, appURL }) => {
     const { held, open } = gate();
     await refuseHour(page, held);
@@ -582,4 +597,18 @@ test('Saved announces its count before loading and stays quiet on an unchanged r
   release();
   await expect(status).toHaveAttribute('data-state', 'success');
   expect(await page.evaluate(() => window.savedAnnouncements)).toEqual([]);
+});
+
+test('Saved keeps its count when a refresh finds no rooms in the schedule', async ({ page, appURL }) => {
+  await page.clock.install({ time: new Date('2026-10-05T17:00:00Z') });
+  let rooms = [room('CKB', '103', null)];
+  await contract(page, { rooms: () => rooms });
+  await ready(page, appURL);
+  await page.getByRole('button', { name: 'Save CKB 103' }).click();
+  await page.getByRole('button', { name: /^Saved/ }).click();
+  rooms = [];
+  await page.clock.fastForward(60001);
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'empty');
+  await expect(page.locator('#rooms-count')).toHaveText('1 saved room');
+  await expect(page.locator('#announcer')).toContainText('1 saved room.');
 });

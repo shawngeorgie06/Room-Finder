@@ -187,6 +187,7 @@ export function applyFilters(draft, { soon, freeAllDay }) {
 
 /** Only rooms free for the rest of the day, or any: filters the answer already here. */
 export function setFreeAllDay(on) {
+  if (pendingSpan?.key === queryKey(app.query)) pendingSpan.allDay = on;
   if (on === app.freeAllDay) return;
   app.freeAllDay = on;
   sayCount();
@@ -411,7 +412,7 @@ store.subscribe(state => {
   const ok = ['success', 'empty'].includes(state.phase);
   // A new choice is published before its request starts: the answer still held is the last choice's.
   if (ok && c && queryKey(c.query) !== queryKey(state.target.query)) return;
-  const count = state.phase === 'success' ? roomCount() : '';
+  const count = ok && (state.phase === 'success' || (app.view === 'rooms' && app.saved)) ? roomCount() : '';
   const signature = JSON.stringify([state.phase, state.error, queryKey(state.target.query), c?.version,
     c?.roster?.map(r => [r.building, r.room, r.empty, r.matches_requested_window])]);
   if (signature === lastSignature && count === lastCount) return;
