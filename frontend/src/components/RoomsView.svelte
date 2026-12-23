@@ -1,5 +1,5 @@
 <script>
-  import { app, setBuildingFilter, copyText, currentSpan, currentSpanError, setSpan, editFilters, viewMap } from '../lib/app.svelte.js';
+  import { app, setBuildingFilter, copyText, currentSpan, currentSpanError, setSpan, setFreeAllDay, roomCount, editFilters, viewMap } from '../lib/app.svelte.js';
   import { announce } from '../lib/announce.js';
   import { TERMINAL_PHASE } from '../lib/status-text.js';
   import { freeCount, byMostFree } from '../lib/status.js';
@@ -20,9 +20,7 @@
   // The building these rooms are in, which a failed request leaves as it was.
   const shownIn = $derived(app.shown?.query.building);
   const where = $derived(shownIn ? ` in ${shownIn}` : '');
-  const count = $derived(app.saved
-    ? `${rooms.length} saved ${rooms.length === 1 ? 'room' : 'rooms'}`
-    : `${rooms.length} ${rooms.length === 1 ? 'room' : 'rooms'} free${app.freeAllDay ? ' for the rest of the day' : ''}${where}`);
+  const count = $derived(roomCount());
   const spanError = $derived(currentSpanError());
 
   function setSaved(on) {
@@ -101,7 +99,7 @@
         <p>{app.freeAllDay ? `No rooms${where} stay free for the rest of the day.` : `No rooms${where} are free for this time.`}</p>
         <p class="muted">Try one of these to see more rooms.</p>
         <div class="ways">
-          {#if app.freeAllDay}<button type="button" class="btn" onclick={() => widen(() => (app.freeAllDay = false))}>Include rooms with later classes</button>
+          {#if app.freeAllDay}<button type="button" class="btn" onclick={() => widen(() => setFreeAllDay(false))}>Include rooms with later classes</button>
           {:else if currentSpan() !== 'now'}<button type="button" class="btn" onclick={() => widen(() => setSpan('now'))}>Free for any length</button>{/if}
           {#if app.query.building}<button type="button" class="btn" onclick={() => widen(() => setBuildingFilter(''))}>Show all buildings</button>{/if}
           <button type="button" class="btn" onclick={editFilters}>Change time</button>

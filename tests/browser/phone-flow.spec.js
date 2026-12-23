@@ -193,6 +193,7 @@ test('a length the server refuses is undone, in the building chosen while it was
       return true;
     },
   });
+  await page.emulateMedia({ reducedMotion: 'reduce' }); // no glide back to campus: a tap at a moving label can miss it
   await ready(page, appURL, `${PLAN}&for=30&building=CKB`);
   await viewMap(page).click();
   await card(page).getByRole('button', { name: 'Back to all buildings' }).click();
@@ -443,6 +444,44 @@ test.describe('a length refused late in the evening', () => {
     await expect(back(page)).toHaveCount(0);
   });
 
+  test('Forward to another page of the same time ends the undo too', async ({ page, appURL }) => {
+    const { held, open } = gate();
+    await refuseHour(page, held);
+    await ready(page, appURL, '?view=rooms&freeAllDay=1');
+    await spans(page).getByRole('button', { name: '1h+' }).click();
+    await expect(page).toHaveURL(/for=60/);
+    await page.evaluate(() => { location.hash = 'content'; });
+    await page.getByRole('button', { name: /^Saved/ }).click();
+    await expect(page).toHaveURL(/saved=1/);
+    await page.goBack();
+    await expect(page).not.toHaveURL(/saved=1/);
+    await page.goForward();
+    await expect(page).toHaveURL(/saved=1/);
+    open();
+    await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'window-ended');
+    await expect(page).toHaveURL(/for=60/);
+    await expect(page).not.toHaveURL(/freeAllDay/);
+  });
+
+  test('an old length the server refuses as well is taken off', async ({ page, appURL }) => {
+    let over = false; // the minute turns on the server while the hour is checked
+    await contract(page, {
+      rooms: LATE,
+      intercept: async (route, url) => {
+        if (url.searchParams.get('for') === '60') over = true;
+        if (!over || !url.searchParams.has('for')) return false;
+        await route.fulfill(ended).catch(() => {});
+        return true;
+      },
+    });
+    await ready(page, appURL, '?view=rooms&for=30');
+    await spans(page).getByRole('button', { name: '1h+' }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'it was taken off' })).toBeVisible();
+    await expect(pressed(page)).toHaveText('Now');
+    await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+    await expect(back(page)).toHaveCount(0);
+  });
+
   test('skipping to the content while it is checked does not lose the undo', async ({ page, appURL }) => {
     const { held, open } = gate();
     await refuseHour(page, held);
@@ -472,4 +511,30 @@ test('the number of free rooms read out is the one on screen', async ({ page, ap
   await spans(page).getByRole('button', { name: 'At start' }).click();
   await expect(page.locator('.totals')).toHaveText('3 of 3 rooms free');
   await expect(spoken).toHaveText('3 rooms free.');
+});
+
+test('a count is read out for the filter, the saved rooms and the map card on screen', async ({ page, appURL }) => {
+  await contract(page, {
+    rooms: [room('CKB', '101', 45), room('CKB', '103', null), room('FMH', '104', null)],
+    coordinates: { CKB: { lat: 40.7421, lng: -74.1784 }, FMH: { lat: 40.7424, lng: -74.1773 } },
+  });
+  const spoken = page.locator('#announcer'), count = page.locator('#rooms-count');
+  await ready(page, appURL, PLAN);
+  await expect(spoken).toContainText('3 rooms free.');
+  // Only the rest-of-day choice changes: the same answer, filtered here.
+  await page.getByRole('button', { name: 'Filters' }).click();
+  await filterSheet(page).getByLabel('Only rooms free for the rest of the day').check();
+  await filterSheet(page).getByRole('button', { name: 'Apply' }).click();
+  await expect(count).toHaveText('2 rooms free for the rest of the day');
+  await expect(spoken).toHaveText('2 rooms free for the rest of the day.');
+  // Saved rooms, from a link.
+  await ready(page, appURL, `${PLAN}&saved=1`);
+  await expect(count).toHaveText('0 saved rooms');
+  await expect(spoken).toContainText('0 saved rooms.');
+  // The map with a building's card open: that building, not the campus.
+  await ready(page, appURL, `${PLAN}&building=CKB`);
+  await viewMap(page).click();
+  await expect(card(page).locator('.open')).toHaveText('2 open');
+  await spans(page).getByRole('button', { name: '30m+' }).click();
+  await expect(spoken).toContainText('2 rooms free in CKB.');
 });

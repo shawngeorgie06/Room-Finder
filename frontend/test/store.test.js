@@ -620,6 +620,18 @@ describe('the server clock', () => {
   });
 });
 
+describe('a refusal', () => {
+  it("still tells the server's time", async () => {
+    await loaded();
+    skew = -60_000; // the device clock is set back a minute
+    clock += 1000;
+    server.hooks.before = () => { throw Object.assign(new Error('This time window has ended.'), { kind: 'window-ended' }); };
+    await store.setTarget({ query: { ...LIVE, for: 60 } });
+    expect(store.state.phase).toBe('window-ended');
+    expect(store.state.offset).toBe(60_000);
+  });
+});
+
 describe('supersession, while the replacement is in flight', () => {
   it('shows only the newest guess while it is pending, and the late older answer never lands', async () => {
     await loaded();

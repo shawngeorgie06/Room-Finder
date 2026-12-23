@@ -173,6 +173,25 @@ export async function viewRooms() {
   returnToList();
 }
 
+/** Filters, applied: the rest-of-day choice changes only what is shown, so with
+    the same query there is no new answer to read the count out. */
+export function applyFilters(draft, { soon, freeAllDay }) {
+  const asked = queryKey(app.query);
+  const error = applyQuery(draft);
+  if (error) return error;
+  app.soon = soon;
+  if (queryKey(app.query) === asked) setFreeAllDay(freeAllDay);
+  else app.freeAllDay = freeAllDay;
+  return '';
+}
+
+/** Only rooms free for the rest of the day, or any: filters the answer already here. */
+export function setFreeAllDay(on) {
+  if (on === app.freeAllDay) return;
+  app.freeAllDay = on;
+  sayCount();
+}
+
 /** Validate a draft and commit it; returns an error message or ''. */
 export function applyQuery(draft) {
   const query = normalizeQuery(draft);
@@ -257,12 +276,22 @@ function lengthFits(query) {
   return query.until ? toMinutes(query.until) > start : start + (query.for || 0) <= 24 * 60;
 }
 
-/** The count on screen, in words: the map counts the campus, the list what it shows. */
-function freeSentence() {
-  const building = app.view === 'dashboard' ? '' : app.shown?.query.building;
-  const n = app.view === 'dashboard' ? app.buildings.reduce((sum, b) => sum + freeCount(b), 0) : app.freeRooms.length;
-  return `${n} ${n === 1 ? 'room' : 'rooms'} free${app.freeAllDay ? ' for the rest of the day' : ''}`
-    + `${building ? ` in ${building}` : ''}.`;
+/** The count on screen, in words: the map's open card or whole campus, or what the list shows. */
+export function roomCount() {
+  const onMap = app.view === 'dashboard';
+  const words = n => (n === 1 ? 'room' : 'rooms');
+  if (!onMap && app.saved) return `${app.savedList.length} saved ${words(app.savedList.length)}`;
+  const building = onMap ? app.mapBuilding : app.shown?.query.building;
+  let n = app.freeRooms.length;
+  if (onMap) {
+    n = building ? (app.roster ?? []).filter(r => r.building === building && app.fits(r)).length
+      : app.buildings.reduce((sum, b) => sum + freeCount(b), 0);
+  }
+  return `${n} ${words(n)} free${app.freeAllDay ? ' for the rest of the day' : ''}${building ? ` in ${building}` : ''}`;
+}
+/** Read the count out after a change that asks the server nothing new. */
+function sayCount() {
+  if (app.shown) announce(`${roomCount()}.`);
 }
 
 function spanFail(message, query = app.query) {
@@ -291,10 +320,7 @@ export function setSpan(id) {
   app.spanError = '';
   const allDay = pendingSpan?.key === queryKey(prev) ? pendingSpan.allDay : app.freeAllDay;
   if (key === queryKey(prev)) { // the query already on screen: nothing to send
-    if (app.freeAllDay) {
-      app.freeAllDay = false;
-      announce(freeSentence());
-    }
+    setFreeAllDay(false);
     return '';
   }
   const { until, for: minutes } = store.state.confirmed?.query ?? prev;
@@ -319,11 +345,16 @@ function settleSpan(state) {
     const refused = store.state.target.query;
     if (queryKey(refused) !== span.key) return; // a newer choice since
     let query = normalizeQuery({ ...refused, ...span.length });
-    const fits = lengthFits(query); // time has passed: the old length may have run out too
-    if (!fits) query = normalizeQuery({ ...refused, until: '', for: 0 });
+    const restoredPrevious = span.length !== null && lengthFits(query);
+    if (!restoredPrevious) query = normalizeQuery({ ...refused, until: '', for: 0 });
     if (span.allDay) app.freeAllDay = true;
     store.restore(query, span.key);
-    spanFail(fits ? 'That filter has run out for today, so the previous one is back.' : 'That filter has run out for today, so it was taken off.', query);
+    // The minute can turn before the server sees the old length: refused as well, it is taken off.
+    if (query.until || query.for) {
+      pendingSpan = { key: queryKey(query), length: null, allDay: app.freeAllDay };
+    }
+    spanFail(restoredPrevious ? 'That filter has run out for today, so the previous one is back.' : 'That filter has run out for today, so it was taken off.', query);
+    settleSpan(store.state); // refused before any request went out
   });
 }
 store.subscribe(settleSpan);
@@ -374,7 +405,7 @@ store.subscribe(state => {
     c?.roster?.map(r => [r.building, r.room, r.empty, r.matches_requested_window])]);
   if (signature === lastSignature) return;
   lastSignature = signature;
-  announce(ok ? `${contextSentence(c, state.target.query)}. ${state.phase === 'empty' ? 'No rooms in this schedule.' : freeSentence()}`
+  announce(ok ? `${contextSentence(c, state.target.query)}. ${state.phase === 'empty' ? 'No rooms in this schedule.' : `${roomCount()}.`}`
     : state.error || 'Could not update rooms.');
 });
 
@@ -382,6 +413,11 @@ store.subscribe(state => {
 /** Back and Forward within the page (e.g. after the skip link's #content): the URL wins. */
 function applyURL() {
   const next = readURL(location.search);
+  // Another entry in the history (the skip link's is the same page): a quick filter
+  // chosen on the one just left is not undone in this one, even if both ask the same.
+  const moved = writeURL(next) !== currentURL();
+  const asked = queryKey(app.query);
+  if (moved) pendingSpan = null;
   app.view = next.view;
   app.freeAllDay = next.freeAllDay;
   app.saved = next.saved;
@@ -389,14 +425,16 @@ function applyURL() {
   app.room = next.room;
   if (next.view !== 'dashboard') app.mapBuilding = '';
   store.setTarget({ query: next.query, room: next.room, building: app.building || app.mapBuilding || '' });
+  if (moved && queryKey(next.query) === asked) sayCount();
 }
+
+const currentURL = () => writeURL({ view: app.view, query: app.query, freeAllDay: app.freeAllDay, saved: app.saved, soon: app.soon, room: app.room });
 
 export function start() {
   window.addEventListener('popstate', applyURL);
   $effect.root(() => {
     $effect(() => {
-      const url = writeURL({ view: app.view, query: app.query, freeAllDay: app.freeAllDay, saved: app.saved, soon: app.soon, room: app.room });
-      history.replaceState(history.state, '', url || location.pathname);
+      history.replaceState(history.state, '', currentURL() || location.pathname);
     });
   });
   store.setTarget({ room: app.room });

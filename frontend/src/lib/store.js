@@ -365,7 +365,7 @@ export function createStore({ request, engine, now = () => Date.now(),
   function settle(ticket, error) {
     if (!gen.current(ticket) || error.kind === 'cancelled') return;
     const kind = error.kind || (online() ? 'error' : 'offline');
-    set({ provisional: null, busy: false, phase: kind,
+    set({ provisional: null, busy: false, offset: displayOffset(), phase: kind, // a refusal tells the server's time too
       error: error.message || 'Could not load the schedule. Please retry.' });
   }
 
