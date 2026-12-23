@@ -49,10 +49,12 @@
   .status { grid-area: status; min-width: 0; white-space: normal; }
   .runway { grid-area: bar; justify-self: end; }
   .sub { grid-area: sub; }
-  /* Narrow phones: the time left takes a line of its own, beside its bar. */
+  /* Narrow phones: the time left takes a line of its own, with its bar across the next. */
   @container (max-width: 300px) {
-    .room .row { grid-template: 'badge title title title' 'badge left left bar' 'badge status status status' 'badge sub sub sub' / auto auto minmax(0, 1fr) auto; }
+    .room .row { grid-template: 'badge title' 'badge left' 'badge bar' 'badge status' 'badge sub' / auto minmax(0, 1fr); }
     .left { justify-self: start; }
+    .room .runway { justify-self: stretch; width: auto; }
+    .room :global(.badge) { width: 5.5em; } /* every time starts at one edge, however long the code */
   }
   /* Room to spare: name and status share the second line. */
   @container (min-width: 481px) {

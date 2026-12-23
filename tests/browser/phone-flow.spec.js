@@ -12,6 +12,7 @@ const viewMap = page => page.getByRole('button', { name: 'View map' });
 const viewRooms = page => page.getByRole('button', { name: 'View rooms' });
 const spans = page => page.getByRole('group', { name: 'Free for' });
 const card = page => page.locator('section.building');
+const pill = (page, code) => page.locator('.map-wrap .map-label').filter({ hasText: code });
 const titles = page => page.locator('#rooms-list .title').allTextContents();
 
 test.beforeEach(async ({ page }) => {
@@ -174,4 +175,163 @@ test('a link to one building shows its chip, and desktop leaves switching to the
   await expect(page.getByRole('group', { name: 'Building' }).getByRole('button', { pressed: true })).toBeInViewport({ ratio: 0.99 });
   await page.setViewportSize({ width: 1280, height: 800 });
   await expect(viewMap(page)).toBeHidden();
+});
+
+const ended = { status: 400, headers: { 'X-Schedule-Version': 'v1' }, json: { error: 'This time window has ended.', error_code: 'window_ended' } };
+const pressed = page => spans(page).locator('[aria-pressed="true"]');
+
+test('a length the server refuses is undone, in the building chosen while it was being checked', async ({ page, appURL }) => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await contract(page, {
+    rooms: [room('CKB', '101', 45), room('FMH', '103', 90)],
+    coordinates: { CKB: { lat: 40.7421, lng: -74.1784 }, FMH: { lat: 40.7424, lng: -74.1773 } },
+    intercept: async (route, url) => {
+      if (url.pathname !== '/api/rooms' || url.searchParams.get('for') !== '60') return false;
+      await held;
+      await route.fulfill(ended).catch(() => {}); // the first of the two is dropped by the page
+      return true;
+    },
+  });
+  await ready(page, appURL, `${PLAN}&for=30&building=CKB`);
+  await viewMap(page).click();
+  await card(page).getByRole('button', { name: 'Back to all buildings' }).click();
+  await pill(page, 'FMH').click();
+  await expect(card(page).locator('h2')).toContainText('FMH');
+  await spans(page).getByRole('button', { name: '1h+' }).click();
+  await viewRooms(page).click();
+  await expect(page).toHaveURL(/for=60/);
+  release();
+  await expect(page.getByRole('alert').filter({ hasText: 'the previous one is back' })).toBeVisible();
+  await expect(pressed(page)).toHaveText('30m+');
+  await expect(page).toHaveURL(/building=FMH/);
+  await expect(page).toHaveURL(/for=30/);
+  await expect(page.locator('#rooms-list .title')).toHaveText(['103']);
+});
+
+test('only rooms free for the rest of the day means the same in the list, on the map and in the choices', async ({ page, appURL }) => {
+  await contract(page, {
+    rooms: [room('CKB', '101', 45), room('CKB', '102', 200), room('CKB', '103', null), room('FMH', '104', 90)],
+    coordinates: { CKB: { lat: 40.7421, lng: -74.1784 }, FMH: { lat: 40.7424, lng: -74.1773 } },
+  });
+  await ready(page, appURL, `${PLAN}&freeAllDay=1`);
+  await expect(pressed(page)).toHaveText('All day');
+  await expect(page.locator('#rooms-list .title')).toHaveText(['103']);
+  await expect(page.locator('.chips .chip')).toHaveText(['All', /CKB\s*1/, /FMH\s*0/]);
+  await viewMap(page).click();
+  await expect(pressed(page)).toHaveText('All day');
+  await expect(page.locator('[data-focus-key="building:FMH"]')).toHaveCount(0); // full buildings are hidden
+  await expect(page.locator('[data-focus-key="building:CKB"]')).toHaveAccessibleName(/1 of 3 rooms free/);
+  await page.locator('[data-focus-key="building:CKB"]').click();
+  const panel = page.getByRole('dialog', { name: 'Building CKB' });
+  await expect(panel.locator('.stats')).toContainText('1 free');
+  await expect(panel.locator('.floor-title').first()).toContainText('1 free');
+  await panel.getByRole('button', { name: 'Close building' }).click();
+  await pill(page, 'CKB').click();
+  await expect(card(page).getByRole('button', { name: /^Room / })).toHaveCount(1);
+  // Another choice replaces it, everywhere.
+  await spans(page).getByRole('button', { name: 'At start' }).click();
+  await expect(pressed(page)).toHaveText('At start');
+  await expect(card(page).getByRole('button', { name: /^Room / })).toHaveCount(3);
+  await expect(page).not.toHaveURL(/freeAllDay/);
+  await viewRooms(page).click();
+  await expect(page.locator('#rooms-list .title')).toHaveText(['103', '102', '101']);
+});
+
+test('a refused length brings back only rooms free for the rest of the day', async ({ page, appURL }) => {
+  await contract(page, {
+    rooms: [room('CKB', '101', 45), room('CKB', '103', null)],
+    intercept: async (route, url) => {
+      if (url.pathname !== '/api/rooms' || url.searchParams.get('for') !== '60') return false;
+      await route.fulfill(ended);
+      return true;
+    },
+  });
+  await ready(page, appURL, `${PLAN}&freeAllDay=1`);
+  await spans(page).getByRole('button', { name: '1h+' }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'the previous one is back' })).toBeVisible();
+  await expect(pressed(page)).toHaveText('All day');
+  await expect(page).toHaveURL(/freeAllDay=1/);
+  await expect(page.locator('#rooms-list .title')).toHaveText(['103']);
+});
+
+for (const [width, height] of [[667, 375], [568, 320]]) {
+  test(`on its side at ${width}x${height}, focus is never left out of sight when coming back from the map`, async ({ page, appURL }) => {
+    await page.setViewportSize({ width, height });
+    await contract(page, { rooms: Array.from({ length: 40 }, (_, i) => room('CKB', String(100 + i), 200 - i)) });
+    await ready(page, appURL, PLAN);
+    const frames = () => page.evaluate(async () => { for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame); });
+    const clear = () => page.evaluate(() => {
+      const focus = document.activeElement.getBoundingClientRect();
+      return focus.height > 0 && focus.top >= document.querySelector('.topbar').getBoundingClientRect().bottom
+        && focus.bottom <= document.querySelector('.tabbar').getBoundingClientRect().top;
+    });
+    await viewMap(page).focus();
+    await page.keyboard.press('Enter');
+    await expect(viewRooms(page)).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(viewMap(page)).toBeFocused();
+    await expect.poll(clear).toBe(true);
+    await frames(); // the return settles over two frames
+    // Left far down the list: the button has scrolled away, so a room there takes focus.
+    await page.evaluate(() => window.scrollTo(0, 1500));
+    await frames();
+    await viewMap(page).evaluate(el => el.click());
+    await expect(viewRooms(page)).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#rooms-list .row:focus')).toHaveCount(1);
+    await expect.poll(clear).toBe(true);
+    expect(await page.evaluate(() => scrollY)).toBeGreaterThan(1000);
+  });
+}
+
+test('when another building fails to load, the rooms kept on screen keep their own name', async ({ page, appURL }) => {
+  let fail = false;
+  await page.route('**/api/schedule-data', route => route.abort());
+  await contract(page, {
+    rooms: [room('CKB', '101', 45), room('FMH', '103', 90)],
+    intercept: async (route, url) => {
+      if (!fail || url.pathname !== '/api/rooms') return false;
+      await route.abort('failed');
+      return true;
+    },
+  });
+  await ready(page, appURL, `${PLAN}&building=CKB`);
+  fail = true;
+  await page.getByRole('group', { name: 'Building' }).getByRole('button', { name: /^FMH/ }).click();
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'error');
+  await expect(page.locator('#rooms-count')).toHaveText('1 room free in CKB');
+  await expect(page.locator('#rooms-list .title')).toHaveText(['101']);
+  fail = false;
+  await page.getByRole('button', { name: 'Retry' }).first().click();
+  await expect(page.locator('#rooms-count')).toHaveText('1 room free in FMH');
+  await expect(page.locator('#rooms-list .title')).toHaveText(['103']);
+});
+
+test('at 320px the time left starts at one edge, however long the building code', async ({ page, appURL }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await contract(page, { rooms: [room('CKB', '101', 45), room('ENGINEERING', '102', 200), room('GITC', '103', null)] });
+  await ready(page, appURL, PLAN);
+  const edges = await page.locator('#rooms-list .left').evaluateAll(els => els.map(el => Math.round(el.getBoundingClientRect().left)));
+  expect(edges).toHaveLength(3);
+  expect(new Set(edges).size).toBe(1);
+});
+
+test('the text and the length bar of a row never run into each other on a phone', async ({ page, appURL }) => {
+  await contract(page, { rooms: [room('CKB', '101', 90), room('ENGINEERING', '236C', null), room('GITC', '1400', 20)] });
+  await ready(page, appURL, PLAN);
+  for (const width of [320, 332, 340, 360, 375, 430, 520, 667]) {
+    await page.setViewportSize({ width, height: 667 });
+    const hits = await page.locator('#rooms-list .row').evaluateAll(rows => rows.flatMap(row => {
+      const parts = [...row.querySelectorAll('.badge, .title, .left, .status, .runway, .sub')].map(el => {
+        const range = document.createRange();
+        range.selectNodeContents(el); // the words themselves, which can spill out of their box
+        const rects = el.matches('.runway, .badge') ? [el.getBoundingClientRect()] : [...range.getClientRects()];
+        return { name: el.classList[0], rects: rects.filter(r => r.width > 0) };
+      });
+      return parts.flatMap((a, i) => parts.slice(i + 1).filter(b => a.rects.some(p => b.rects.some(q =>
+        p.left < q.right - 1 && q.left < p.right - 1 && p.top < q.bottom - 3 && q.top < p.bottom - 3))).map(b => `${a.name}/${b.name}`));
+    }));
+    expect(hits, `at ${width}px`).toEqual([]);
+  }
 });

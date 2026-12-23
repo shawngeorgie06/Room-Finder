@@ -17,11 +17,13 @@
   // Free rooms: saved ones first, then the longest until the next class.
   const ordered = $derived(app.saved ? rooms : [...rooms].sort((a, b) => isPin(b) - isPin(a) || byMostFree(a, b)));
   const order = $derived(rooms.some(isPin) ? 'Saved first, then longest free' : 'Longest free first');
+  // The building these rooms are in, which a failed request leaves as it was.
+  const shownIn = $derived(app.shown?.query.building);
+  const where = $derived(shownIn ? ` in ${shownIn}` : '');
   const count = $derived(app.saved
     ? `${rooms.length} saved ${rooms.length === 1 ? 'room' : 'rooms'}`
-    : `${rooms.length} ${rooms.length === 1 ? 'room' : 'rooms'} free${app.freeAllDay ? ' for the rest of the day' : ''}${app.query.building ? ` in ${app.query.building}` : ''}`);
+    : `${rooms.length} ${rooms.length === 1 ? 'room' : 'rooms'} free${app.freeAllDay ? ' for the rest of the day' : ''}${where}`);
   const spanError = $derived(currentSpanError());
-  const where = $derived(app.query.building ? ` in ${app.query.building}` : '');
 
   function setSaved(on) {
     app.saved = on;
@@ -99,8 +101,8 @@
         <p>{app.freeAllDay ? `No rooms${where} stay free for the rest of the day.` : `No rooms${where} are free for this time.`}</p>
         <p class="muted">Try one of these to see more rooms.</p>
         <div class="ways">
-          {#if app.freeAllDay}<button type="button" class="btn" onclick={() => widen(() => (app.freeAllDay = false))}>Include rooms with later classes</button>{/if}
-          {#if currentSpan() !== 'now'}<button type="button" class="btn" onclick={() => widen(() => setSpan('now'))}>Free for any length</button>{/if}
+          {#if app.freeAllDay}<button type="button" class="btn" onclick={() => widen(() => (app.freeAllDay = false))}>Include rooms with later classes</button>
+          {:else if currentSpan() !== 'now'}<button type="button" class="btn" onclick={() => widen(() => setSpan('now'))}>Free for any length</button>{/if}
           {#if app.query.building}<button type="button" class="btn" onclick={() => widen(() => setBuildingFilter(''))}>Show all buildings</button>{/if}
           <button type="button" class="btn" onclick={editFilters}>Change time</button>
         </div>
@@ -131,7 +133,10 @@
   }
   .tally { min-width: 0; margin: 0 2px; }
   .count-line { margin: 0; min-height: 1em; line-height: 1.25; outline: none; }
-  .to-map { flex: none; min-height: 44px; padding: 0 12px; }
+  .to-map {
+    flex: none; min-height: 44px; padding: 0 12px;
+    scroll-margin: calc(var(--topbar-h) + env(safe-area-inset-top)) 0 calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 8px);
+  }
   .order { margin: 4px 0 0; font-size: 13px; line-height: 1.3; }
   .big { font-size: 26px; font-weight: 800; line-height: 1; letter-spacing: -0.04em; }
   .ways { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }

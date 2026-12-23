@@ -5,7 +5,7 @@
   // the Buildings tab did. A pill on the map is the quick look: it swaps the
   // list for the building's card, which links to the same full panel.
   import { app, openBuilding, openRoom, selectMapBuilding, clearMapBuilding, currentSpanError, contextParts, viewRooms } from '../lib/app.svelte.js';
-  import { freeCount, fitsQuery, byMostFree, roomStatus, buildingBand } from '../lib/status.js';
+  import { freeCount, byMostFree, roomStatus, buildingBand } from '../lib/status.js';
   import { buildingPoint, distanceTo, formatDistance, locationQuality, requestLocation, usablePosition, isPositionStale } from '../lib/geo.js';
   import { panelFloor } from '../lib/search.js';
   import { heatShape } from '../lib/store.js';
@@ -173,7 +173,7 @@
   const code = $derived(app.mapBuilding);
   const summary = $derived(app.buildings.find(b => b.building === code));
   const rooms = $derived((app.roster || []).filter(r => r.building === code));
-  const open = $derived(rooms.filter(fitsQuery).sort(byMostFree));
+  const open = $derived(rooms.filter(r => app.fits(r)).sort(byMostFree));
   const floors = $derived([...new Set(rooms.map(panelFloor))].sort((a, b) => a - b).map(f => (f === 0 ? 'G' : String(f))));
   const floorWord = f => (f === 0 ? 'Ground' : `Floor ${f}`);
 

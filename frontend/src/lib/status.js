@@ -73,6 +73,9 @@ export const freeCount = b => b?.matching_rooms ?? b?.empty_rooms ?? 0;
 export const fitsQuery = r => !!r && !r.availabilityUnknown && !r.missingFromSchedule
   && (typeof r.matches_requested_window === 'boolean' ? r.matches_requested_window : r.empty !== false);
 
+/** No more classes that day: what "only rooms free for the rest of the day" keeps. */
+export const freeRestOfDay = r => r.minutes_until_next === null;
+
 /** Occupancy band for a building marker or row: words, never colour alone. */
 export function buildingBand(b) {
   if (!b || !b.total_rooms) return { kind: 'unknown', text: 'No rooms' };

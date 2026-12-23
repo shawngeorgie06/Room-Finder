@@ -1,6 +1,6 @@
 <script>
   import { app, closeBuilding, openRoom, buildingName, contextParts } from '../lib/app.svelte.js';
-  import { roomStatus, freeCount, fitsQuery, windowFit } from '../lib/status.js';
+  import { roomStatus, freeCount, windowFit } from '../lib/status.js';
   import { panelFloor } from '../lib/search.js';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
@@ -17,7 +17,7 @@
     return numbers.map(floor => {
       const all = rooms.filter(r => panelFloor(r) === floor);
       // The same meaning of "free" as the header and the Rooms list (freeCount).
-      return { floor, free: all.filter(fitsQuery).length,
+      return { floor, free: all.filter(r => app.fits(r)).length,
         rooms: all.filter(r => !filter.trim() || String(r.room).toLowerCase().includes(filter.trim().toLowerCase())) };
     }).filter(f => f.rooms.length);
   });
@@ -27,8 +27,9 @@
   // still about the start, so it says so.
   const windowed = $derived(!!(app.query.until || app.query.for));
   const start = $derived(contextParts().time);
-  /** A tile's look: a room free now but not for the whole window is not shown as free. */
-  const tileKind = (r, s) => (['free', 'soon'].includes(s.kind) && !fitsQuery(r) ? 'short' : s.kind);
+  /** A tile's look: a room free now that the filters leave out is not shown as free. */
+  const tileKind = (r, s) => (['free', 'soon'].includes(s.kind) && !app.fits(r) ? 'short' : s.kind);
+  const misfit = r => windowFit(r) || 'Not free for the rest of the day';
 </script>
 
 <Sheet kind="side" label="Building {code}" onclose={closeBuilding} id="building-panel" initial="self">
@@ -59,12 +60,12 @@
         <div class="tiles">
           {#each f.rooms as r (r.room)}
             {@const s = roomStatus(r, app.soon)}
-            {@const fit = tileKind(r, s) === 'short' ? windowFit(r) : ''}
+            {@const fit = tileKind(r, s) === 'short' ? misfit(r) : ''}
             <button type="button" class="tile {tileKind(r, s)}" data-room={r.room} data-focus-key="floor:{JSON.stringify([r.building, r.room])}"
               aria-label="Room {r.room}, {s.text}{fit ? `. ${fit}` : ''}. Open schedule." title={fit ? `${s.text}. ${fit}` : s.text} onclick={() => openRoom(r.building, r.room)}>
               <span class="num tile-room">{r.room}</span>
               <span class="tile-status">{s.short}</span>
-              {#if fit}<span class="tile-note" aria-hidden="true">Not whole window</span>{/if}
+              {#if fit}<span class="tile-note" aria-hidden="true">{windowFit(r) ? 'Not whole window' : 'Not rest of day'}</span>{/if}
             </button>
           {/each}
         </div>

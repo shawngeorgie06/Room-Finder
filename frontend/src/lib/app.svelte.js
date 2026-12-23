@@ -9,7 +9,7 @@ import { readURL, writeURL, normalizeQuery } from './urlstate.js';
 import { readPins, writePins, togglePin as toggle, pinKey, savedRooms } from './pins.js';
 import { announce } from './announce.js';
 import { clockFromHHMM, duration, stamp, toMinutes } from './time.js';
-import { DEFAULT_SOON, byMostFree } from './status.js';
+import { DEFAULT_SOON, byMostFree, fitsQuery, freeRestOfDay } from './status.js';
 
 export const REFRESH_MS = 60_000;
 
@@ -46,13 +46,25 @@ class App {
 
   shown = $derived(visible(this.data));
   query = $derived(this.data.target.query);
-  buildings = $derived(this.shown?.buildings ?? []);
-  names = $derived(new Map(this.buildings.map(b => [b.building, b.building_metadata?.name || ''])));
   roster = $derived(this.shown?.roster);
+  /** Each building's counts, for the same rooms the list would show there. */
+  buildings = $derived.by(() => {
+    const all = this.shown?.buildings ?? [];
+    if (!this.freeAllDay || !this.roster) return all;
+    const free = new Map();
+    for (const r of this.roster) if (this.fits(r)) free.set(r.building, (free.get(r.building) ?? 0) + 1);
+    return all.map(b => ({ ...b, matching_rooms: free.get(b.building) ?? 0 }));
+  });
+  names = $derived(new Map(this.buildings.map(b => [b.building, b.building_metadata?.name || ''])));
   /** Rooms view list: the server's free-room answer, optionally only rooms free all day. */
-  freeRooms = $derived(this.shown ? (this.freeAllDay ? this.shown.rooms.filter(r => r.minutes_until_next === null) : this.shown.rooms) : []);
+  freeRooms = $derived(this.shown ? (this.freeAllDay ? this.shown.rooms.filter(freeRestOfDay) : this.shown.rooms) : []);
   savedList = $derived(savedRooms(this.pins, this.roster));
   terminal = $derived(TERMINAL.has(this.data.phase));
+
+  /** Whether a room passes every filter that is on, wherever rooms are counted. */
+  fits(room) {
+    return fitsQuery(room) && (!this.freeAllDay || freeRestOfDay(room));
+  }
 }
 
 export const app = new App();
@@ -105,15 +117,29 @@ function leaveList() {
 
 /** Back to that room; its neighbours take their real height a frame later. */
 function returnToList() {
-  if (listSpot?.key !== listKey()) return scrollTo(0, 0);
-  const { y, room, top } = listSpot;
+  const { y, room, top } = listSpot?.key === listKey() ? listSpot : { y: 0 };
+  const find = () => (y && room ? document.querySelector(`#rooms-list [data-room-key="${CSS.escape(room)}"]`) : null);
   const align = frames => {
-    const row = room && document.querySelector(`#rooms-list [data-room-key="${CSS.escape(room)}"]`);
+    const row = find();
     if (row) scrollBy(0, row.getBoundingClientRect().top - top);
     if (row && frames) requestAnimationFrame(() => align(frames - 1));
+    else showFocus(row);
   };
   scrollTo(0, y);
-  if (y) align(2);
+  align(2);
+}
+
+/** Focus never rests out of sight: on a short screen "View map" scrolls with the
+    page, so back down the list the room returned to takes focus instead. */
+function showFocus(row) {
+  const button = document.activeElement;
+  if (button?.dataset.focusKey !== 'view-map') return;
+  const { top, bottom } = button.getBoundingClientRect();
+  const { scrollMarginTop, scrollMarginBottom } = getComputedStyle(button); // the bars pinned over the page
+  if (top >= parseFloat(scrollMarginTop) && bottom <= innerHeight - parseFloat(scrollMarginBottom)) return;
+  const target = row?.querySelector('.row') ?? button;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'nearest' });
 }
 
 /** Keyboard and screen-reader focus follows to the button that leads back. */
@@ -156,7 +182,12 @@ export function applyQuery(draft) {
 }
 
 export function setBuildingFilter(code) {
-  store.setTarget({ query: normalizeQuery({ ...app.query, building: code }) });
+  const query = normalizeQuery({ ...app.query, building: code });
+  // A quick filter still waiting for its answer can be undone in this building too.
+  if (pendingSpan?.key === queryKey(app.query)) {
+    pendingSpan = { ...pendingSpan, prev: normalizeQuery({ ...pendingSpan.prev, building: code }), key: queryKey(query) };
+  }
+  store.setTarget({ query });
 }
 
 export function openRoom(building, room) {
@@ -201,7 +232,8 @@ export const SPANS = [
   { id: 'day', label: 'All day' },
 ];
 export function currentSpan(query = app.query) {
-  if (query.until === '23:59') return 'day';
+  // "Only rooms free for the rest of the day" (Filters, or a link) asks the same thing.
+  if (app.freeAllDay || query.until === '23:59') return 'day';
   if (query.until) return '';
   if (query.for === 30) return '30';
   if (query.for === 60) return '60';
@@ -220,6 +252,7 @@ function spanFail(message, query = app.query) {
 }
 
 export function setSpan(id) {
+  if (id === 'day' && app.freeAllDay) return ''; // already so
   const prev = app.query;
   const base = { ...prev, until: '', for: 0 };
   if (id === '30') base.for = 30;
@@ -236,27 +269,39 @@ export function setSpan(id) {
   }
   const key = queryKey(normalizeQuery(base));
   app.spanError = '';
-  if (key === queryKey(prev)) return ''; // the filter already on screen: nothing to send
-  // Undoing a rejection goes back to the last answer the server confirmed.
-  const confirmed = store.state.confirmed?.query ?? prev;
+  const allDay = pendingSpan?.key === queryKey(prev) ? pendingSpan.allDay : app.freeAllDay;
+  if (key === queryKey(prev)) { // the query already on screen: nothing to send
+    if (app.freeAllDay) {
+      app.freeAllDay = false;
+      const n = app.freeRooms.length;
+      announce(`${n} ${n === 1 ? 'room' : 'rooms'} free.`);
+    }
+    return '';
+  }
+  // Undoing a rejection goes back to the last answer the server confirmed, in the building chosen since.
+  const confirmed = normalizeQuery({ ...(store.state.confirmed?.query ?? prev), building: prev.building });
   const error = applyQuery(base);
   if (error) return spanFail(error);
-  pendingSpan = { prev: confirmed, key };
+  app.freeAllDay = false;
+  pendingSpan = { prev: confirmed, key, allDay };
+  settleSpan(store.state); // refused before any request went out
   return '';
 }
 
-store.subscribe(state => {
+function settleSpan(state) {
   if (!pendingSpan || state.busy) return;
   const span = pendingSpan;
   pendingSpan = null;
   if (TERMINAL.has(state.phase) && queryKey(state.target.query) === span.key) {
     queueMicrotask(() => { // outside the store's own notification
       if (queryKey(store.state.target.query) !== span.key) return; // a newer choice since
+      if (span.allDay) app.freeAllDay = true;
       store.restore(span.prev, span.key);
       spanFail('That filter has run out for today, so the previous one is back.', span.prev);
     });
   }
-});
+}
+store.subscribe(settleSpan);
 
 export function isPinned(building, room) {
   return app.pins.includes(pinKey(building, room));
