@@ -6,8 +6,8 @@ A student between classes wants an empty room near them, now. Room Finder answer
 
 1. **Say only what the schedule shows.** "No class scheduled" is not "open" or "allowed". Rooms can be locked, booked or in use.
 2. **Never guess a missing fact.** An unknown capacity or feature is shown as unknown.
-3. **Answer at once, then confirm.** The page answers from its own copy of the schedule and checks with the server. If they differ, the server wins.
-4. **Be honest offline.** Show the last known answer and say that it is the last known.
+3. **Answer at once when it is safe, then confirm.** The page answers from its own copy of the schedule only when that copy is recent and matches the server's version, the phone is online, and the time is certain. Otherwise it waits for the server, as on a first visit. If they differ, the server wins.
+4. **Be honest offline.** Show the last known answer and say that it is the last known. If there is none, say so.
 5. **Campus time is Eastern time,** whatever the phone's clock is set to.
 6. **A bad import changes nothing.** The old schedule stays until a new one passes every check.
 7. **The browser and server agree.** `static/engine.js` copies the server's availability rules. Change both together; the parity tests check them.
