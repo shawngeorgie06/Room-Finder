@@ -249,7 +249,9 @@ test('server teardown reports stdin errors other than EPIPE', async ({}) => {
 
 test('CI report gate rejects skipped, flaky and expected-failure coverage', async ({}) => {
   const workflow = await readFile(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8');
-  const source = workflow.match(/node - <<'JS'\n([\s\S]*?)\n\s+JS/);
+  // The workflow runs other inline scripts too, so start from this step's name.
+  const step = workflow.slice(workflow.indexOf('- name: Require browser coverage'));
+  const source = step.match(/node - <<'JS'\n([\s\S]*?)\n\s+JS/);
   expect(source, 'CI must execute the JSON report gate').not.toBeNull();
   const directory = await mkdtemp(path.join(tmpdir(), 'room-finder-report-gate-'));
   const passed = {
