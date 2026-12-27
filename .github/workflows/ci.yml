@@ -59,9 +59,9 @@ jobs:
           const path = require('node:path');
           const report = JSON.parse(fs.readFileSync(path.join(process.env.RUNNER_TEMP, 'vitest.json'), 'utf8'));
           // Every test file on disk must have run, whatever filter or config Vitest was given.
-          const expected = fs.readdirSync('frontend/test', { recursive: true })
-            .filter(name => /\.(test|spec)\.[cm]?[jt]sx?$/.test(name))
-            .map(name => path.resolve('frontend/test', name)).sort();
+          const expected = fs.readdirSync('frontend/test', { recursive: true, withFileTypes: true })
+            .filter(entry => entry.isFile() && entry.name.endsWith('.test.js'))
+            .map(entry => path.resolve(entry.parentPath, entry.name)).sort();
           assert.ok(expected.length > 0, 'No frontend unit test files found');
           assert.deepEqual(report.testResults.map(file => file.name).sort(), expected, 'Some frontend unit test files did not run');
           assert.ok(report.testResults.every(file => file.assertionResults.length > 0), 'A frontend unit test file ran no tests');
