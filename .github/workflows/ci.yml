@@ -15,6 +15,17 @@ concurrency:
 
 jobs:
   tests:
+    # Browser tests are most of the time, so two machines each run half of them.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: unit
+          - suite: browser-1
+            shard: 1/2
+          - suite: browser-2
+            shard: 2/2
+    name: ${{ matrix.suite }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -40,6 +51,7 @@ jobs:
           python -m pip check
           npm ci
       - name: Python and Node-backed unit tests (no skipped coverage)
+        if: ${{ !matrix.shard }}
         run: |
           node --version
           python -m pytest tests/ -q --junitxml="${{ runner.temp }}/pytest.xml"
@@ -51,16 +63,20 @@ jobs:
           assert not skipped, f'{len(skipped)} unexpectedly skipped tests'
           PY
       - name: Frontend unit tests (store state transitions)
+        if: ${{ !matrix.shard }}
         run: npm run test:unit
       - name: Verify the committed frontend build and service-worker precache
+        if: ${{ !matrix.shard }}
         run: |
           npm run check:build
           python -m pytest tests/test_service_worker_cache.py -q
       - name: Install matching Chromium
+        if: ${{ matrix.shard }}
         run: npx playwright install --with-deps chromium
       - name: Browser regressions against disposable Flask servers
         id: browser
-        run: npm run test:browser
+        if: ${{ matrix.shard }}
+        run: npm run test:browser -- --shard=${{ matrix.shard }}
       - name: Require browser coverage with no skips, flakes or expected failures
         if: ${{ !cancelled() && steps.browser.outcome != 'skipped' }}
         run: |
@@ -89,7 +105,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-evidence
+          name: test-evidence-${{ matrix.suite }}
           if-no-files-found: warn
           retention-days: 7
           path: |
