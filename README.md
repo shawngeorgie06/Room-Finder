@@ -367,9 +367,10 @@ Runs on pushes to `master`, pull requests, and manual dispatch (Ubuntu, Python 3
 Node 24). Three jobs run side by side, each installing hashed dev requirements +
 `pip check` + `npm ci` and uploading its reports as an artifact:
 
-- `unit`: pytest, which **fails if any test is skipped**; the vitest unit tests;
-  `npm run check:build` (committed build, worker precache and fingerprint) and the
-  service-worker cache tests.
+- `unit`: pytest, which **fails if any test is skipped**; the vitest unit tests,
+  where every test file in `frontend/test` must run and every test must pass, with
+  none skipped or todo; `npm run check:build` (committed build, worker precache and
+  fingerprint) and the service-worker cache tests.
 - `browser-1` and `browser-2`: half of the Playwright suite each, failing on any
   skipped, flaky, or retried test.
 

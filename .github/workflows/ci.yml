@@ -62,9 +62,25 @@ jobs:
           skipped = list(report.iter('skipped'))
           assert not skipped, f'{len(skipped)} unexpectedly skipped tests'
           PY
-      - name: Frontend unit tests (store state transitions)
+      - name: Frontend unit tests (store state transitions, no skipped coverage)
         if: ${{ !matrix.shard }}
-        run: npm run test:unit
+        run: |
+          npm run test:unit -- --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/vitest.json"
+          node - <<'JS'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const report = JSON.parse(fs.readFileSync(path.join(process.env.RUNNER_TEMP, 'vitest.json'), 'utf8'));
+          // Every test file on disk must have run, whatever filter or config Vitest was given.
+          const expected = fs.readdirSync('frontend/test', { recursive: true, withFileTypes: true })
+            .filter(entry => entry.isFile() && entry.name.endsWith('.test.js'))
+            .map(entry => path.resolve(entry.parentPath, entry.name)).sort();
+          assert.ok(expected.length > 0, 'No frontend unit test files found');
+          assert.deepEqual(report.testResults.map(file => file.name).sort(), expected, 'Some frontend unit test files did not run');
+          assert.ok(report.testResults.every(file => file.assertionResults.length > 0), 'A frontend unit test file ran no tests');
+          assert.equal(report.numPassedTests, report.numTotalTests, 'Skipped or todo frontend unit tests are not allowed');
+          console.log(`${report.numPassedTests} frontend unit tests passed with none skipped`);
+          JS
       - name: Verify the committed frontend build and service-worker precache
         if: ${{ !matrix.shard }}
         run: |
@@ -110,4 +126,5 @@ jobs:
           retention-days: 7
           path: |
             ${{ runner.temp }}/pytest.xml
+            ${{ runner.temp }}/vitest.json
             ${{ env.PLAYWRIGHT_OUTPUT_DIR }}
