@@ -50,8 +50,18 @@ jobs:
           skipped = list(report.iter('skipped'))
           assert not skipped, f'{len(skipped)} unexpectedly skipped tests'
           PY
-      - name: Frontend unit tests (store state transitions)
-        run: npm run test:unit
+      - name: Frontend unit tests (store state transitions, no skipped coverage)
+        run: |
+          npm run test:unit -- --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/vitest.json"
+          node - <<'JS'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const report = JSON.parse(fs.readFileSync(path.join(process.env.RUNNER_TEMP, 'vitest.json'), 'utf8'));
+          assert.ok(report.numTotalTests > 0, 'No frontend unit tests executed');
+          assert.equal(report.numPassedTests, report.numTotalTests, 'Skipped or todo frontend unit tests are not allowed');
+          console.log(`${report.numPassedTests} frontend unit tests passed with none skipped`);
+          JS
       - name: Verify the committed frontend build and service-worker precache
         run: |
           npm run check:build
@@ -94,4 +104,5 @@ jobs:
           retention-days: 7
           path: |
             ${{ runner.temp }}/pytest.xml
+            ${{ runner.temp }}/vitest.json
             ${{ env.PLAYWRIGHT_OUTPUT_DIR }}

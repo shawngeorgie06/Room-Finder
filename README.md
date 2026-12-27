@@ -365,7 +365,7 @@ use a local browser instead of Playwright's Chromium. Output goes to `test-resul
 
 Runs on pushes to `master`, pull requests, and manual dispatch (Ubuntu, Python 3.12,
 Node 24): install hashed dev requirements + `pip check` + `npm ci`; run pytest and
-**fail if any test is skipped**; the vitest unit tests; `npm run check:build`
+**fail if any test is skipped**; the vitest unit tests, under the same rule; `npm run check:build`
 (committed build, worker precache and fingerprint) and the service-worker cache
 tests; install Chromium and run the Playwright suite, failing on any skipped,
 flaky, or retried test; upload reports as an artifact. Note that CI does not run
