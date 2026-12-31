@@ -507,3 +507,83 @@ test('Saved keeps its count when a refresh finds no rooms in the schedule', asyn
   await expect(page.locator('#rooms-count')).toHaveText('1 saved room');
   await expect(page.locator('#announcer')).toContainText('1 saved room.');
 });
+
+test('quick filters set the window, the counts follow it, and a duration past midnight is refused', async ({ page, appURL }) => {
+  await page.goto(appURL);
+  await page.getByLabel('Hide full').uncheck(); // CKB stays listed with no room free
+  const ckb = page.locator('[data-focus-key="building:CKB"]');
+  const spans = page.getByRole('group', { name: 'Free for' });
+  await expect(spans.getByRole('button', { name: 'Now' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(ckb).toHaveAccessibleName(/2 of 2 rooms free/);
+  await spans.getByRole('button', { name: '1h+' }).click();
+  await expect(page).toHaveURL(/for=60/);
+  await expect(page.locator('#data-status .moment')).toContainText('for 1 h or more');
+  await expect(ckb).toHaveAccessibleName(/2 of 2 rooms free/);
+  await spans.getByRole('button', { name: 'All day' }).click();
+  await expect(page).toHaveURL(/until=23(%3A|:)59/);
+  await expect(page.locator('#data-status .moment')).toContainText('until 11:59 PM');
+  await expect(ckb).toHaveAccessibleName(/0 of 2 rooms free/); // both CKB rooms have a later class
+  await spans.getByRole('button', { name: 'Now' }).click();
+  await expect(page).not.toHaveURL(/for=|until=/);
+  await expect(ckb).toHaveAccessibleName(/2 of 2 rooms free/);
+
+  // A planned 11:30 PM start: the chip that clears the duration says so, and 1h+ cannot cross midnight.
+  await page.goto(appURL + '?day=Monday&at=23:30');
+  await expect(spans.getByRole('button', { name: 'At start' })).toHaveAttribute('aria-pressed', 'true');
+  await spans.getByRole('button', { name: '1h+' }).click();
+  await expect(page.getByRole('alert')).toContainText('Only 30 min are left in the day');
+  await expect(page).not.toHaveURL(/for=/);
+  await spans.getByRole('button', { name: '30m+' }).click();
+  await expect(page).toHaveURL(/for=30/);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('tapping the same quick filter twice sends one request, and a rejection puts the last filter back', async ({ page, appURL }) => {
+  await page.goto(appURL);
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  const asked = [];
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/rooms/all*', async route => {
+    const url = new URL(route.request().url());
+    if (!url.searchParams.get('until')) return route.fallback();
+    asked.push(url.search);
+    await held; // the server answers only after the second tap
+    return route.fulfill({ status: 400, json: { error: 'This time window has ended.', error_code: 'window_ended' } });
+  });
+  const allDay = page.getByRole('group', { name: 'Free for' }).getByRole('button', { name: 'All day' });
+  await allDay.click();
+  await allDay.click();
+  await expect.poll(() => asked.length).toBe(1);
+  release();
+  await expect(page.getByRole('alert')).toContainText('previous one is back');
+  await expect(page).not.toHaveURL(/until=/);
+  await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 400)));
+  expect(asked.length).toBe(1);
+});
+
+test('a quick-filter error clears when the filters change another way', async ({ page, appURL }) => {
+  await page.goto(appURL + '?day=Monday&at=23:30');
+  await page.getByRole('group', { name: 'Free for' }).getByRole('button', { name: '1h+' }).click();
+  await expect(page.getByRole('alert')).toContainText('Only 30 min');
+  await page.locator('#data-status .moment').click();
+  const sheet = page.getByRole('dialog', { name: 'Time and filters' });
+  await sheet.locator('#f-at').fill('20:00');
+  await sheet.getByRole('button', { name: 'Apply' }).click();
+  await expect(page).toHaveURL(/at=20(%3A|:)00/);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test.describe('quick filters near midnight', () => {
+  test.use({ fixtureNow: '2026-10-06T03:59:20.000Z' }); // Monday 23:59 Eastern
+
+  test('All day at 11:59 PM is refused before anything is sent', async ({ page, appURL }) => {
+    await page.goto(appURL);
+    await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+    await page.getByRole('group', { name: 'Free for' }).getByRole('button', { name: 'All day' }).click();
+    await expect(page.getByRole('alert')).toContainText('nothing left of the day');
+    await expect(page).not.toHaveURL(/until=/);
+    await expect(page.locator('#data-status')).toHaveAttribute('data-state', 'success');
+  });
+});
