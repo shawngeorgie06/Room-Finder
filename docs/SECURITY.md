@@ -38,6 +38,5 @@ Each home page visit stores the time, a random id from a one-year cookie, a shor
 
 - Never put a password in a web address. Addresses end up in logs.
 - Run one worker only. The schedule and limits live in one process's memory.
-- `ARCGIS_API_KEY` is sent to the browser. Use a key limited to this site and to map use.
-- Load no fonts or scripts from other sites. Map data is one exception, and the map service sees the visitor's address.
+- Load no fonts, scripts or data from other sites.
 - Ask the owner before collecting anything new about visitors.

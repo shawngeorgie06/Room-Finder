@@ -1,6 +1,6 @@
 <script>
   // How long the room has to stay free, one tap from the time it applies to.
-  // The map's bar and the room list share it; `wide` is the list's full-width form.
+  // The building and room lists share it; `wide` is the full-width form.
   import { SPANS, currentSpan, setSpan, contextParts } from '../lib/app.svelte.js';
   let { wide = false } = $props();
   const span = $derived(currentSpan());

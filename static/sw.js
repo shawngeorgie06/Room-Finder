@@ -1,16 +1,16 @@
 /* NJIT Room Finder service worker.
  * Only the nonpersonalized public home, bundled assets and read-only APIs
- * participate. Private routes and third-party map tiles stay network-only.
+ * participate. Private routes stay network-only.
  * Home/API: network-first; assets: cache-first. Never renew replay timestamps.
  * The /static/app/ entries are the hashed Vite build, written by `npm run build`
  * (scripts/sync-precache.js); the fingerprint then covers their bytes.
  */
-const CACHE_VERSION = 'room-finder-v15-8bc932d87bfbfaf1b638f8556e8b5be46907a6be81f3c1a88a257ac8120bba72';
+const CACHE_VERSION = 'room-finder-v15-f1dea04318f2652476332d4b68c1729de67be0d1526ff68cfd36e943fc0e5b80';
 const FETCH_TIMEOUT_MS = 8000;
 const PRECACHE = [
   '/',
-  '/static/app/assets/main-B34bzqvR.css',
-  '/static/app/assets/main-Ceqt2NqX.js',
+  '/static/app/assets/main-CQlmSzNU.js',
+  '/static/app/assets/main-QYoMzz0m.css',
   '/static/app/assets/overpass-latin-wght-normal-qAR8M_co.woff2',
   '/static/app/assets/overpass-mono-latin-400-normal-VINZG6Js.woff2',
   '/static/app/assets/overpass-mono-latin-700-normal-D6nRBrbd.woff2',

@@ -4,9 +4,6 @@
 // Keep the service worker's PRECACHE in step with the Vite build: every file
 // the built entry needs (static/app/...) replaces the previous build's entries,
 // directly after '/'. Other entries keep their place. --check only verifies.
-// Lazily imported chunks (the MapLibre map and its worker) are left out on
-// purpose: the map's tiles are third-party and never cached, so it cannot draw
-// offline anyway, and the offline app is the lists. Installing stays small.
 const fs = require('node:fs');
 const path = require('node:path');
 

@@ -1,5 +1,5 @@
 <script>
-  import { app, setBuildingFilter, copyText, currentSpan, currentSpanError, setSpan, setFreeAllDay, setSaved, roomCount, editFilters, viewMap } from '../lib/app.svelte.js';
+  import { app, setBuildingFilter, copyText, currentSpan, currentSpanError, setSpan, setFreeAllDay, setSaved, roomCount, editFilters } from '../lib/app.svelte.js';
   import { announce } from '../lib/announce.js';
   import { TERMINAL_PHASE } from '../lib/status-text.js';
   import { freeCount, byMostFree } from '../lib/status.js';
@@ -30,7 +30,7 @@
     await tick();
     countLine?.focus({ preventScroll: true });
   }
-  // Arriving with a building chosen (a link, or the map): its chip is in view.
+  // Arriving with a building chosen (a link): its chip is in view.
   let chipSeen = false;
   $effect(() => {
     if (chipSeen || !chipRow || !chips.length) return;
@@ -79,7 +79,6 @@
     <p class="count-line" id="rooms-count" tabindex="-1" bind:this={countLine}>{#if app.shown || app.saved}<span class="big num">{rooms.length}</span> <span class="rest">{count.replace(/^\d+ /, '')}</span>{/if}</p>
     {#if !app.saved && rooms.length > 1}<p class="order muted">{order}</p>{/if}
   </div>
-  <button type="button" class="btn small to-map" data-focus-key="view-map" onclick={viewMap}><Icon name="map" size={18} />View map</button>
 </div>
 
 <div class="group" id="rooms-list">
@@ -119,7 +118,7 @@
   @media (max-width: 350px) {
     .share-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   }
-  /* Phones: the count and the way to the map stay in reach down a long list. */
+  /* Phones: the count stays in reach down a long list. */
   .results {
     position: sticky; top: calc(var(--topbar-h) + env(safe-area-inset-top)); z-index: 5;
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -127,10 +126,6 @@
   }
   .tally { min-width: 0; margin: 0 2px; }
   .count-line { margin: 0; min-height: 1em; line-height: 1.25; outline: none; }
-  .to-map {
-    flex: none; min-height: 44px; padding: 0 12px;
-    scroll-margin: calc(var(--topbar-h) + env(safe-area-inset-top)) 0 calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 8px);
-  }
   .order { margin: 4px 0 0; font-size: 13px; line-height: 1.3; }
   .big { font-size: 26px; font-weight: 800; line-height: 1; letter-spacing: -0.04em; }
   .ways { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
@@ -139,7 +134,6 @@
   @media (min-width: 900px) {
     .results { position: static; margin: 18px 0 0; padding: 0 0 10px; }
     .big { font-size: 40px; }
-    .to-map { display: none; } /* the sidebar already has both */
   }
   .rest { font-size: 16px; font-weight: 600; color: var(--text-2); }
   .swatch { width: 9px; height: 9px; border-radius: 2px; background: var(--b); margin-right: 6px; }

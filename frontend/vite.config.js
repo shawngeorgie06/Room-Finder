@@ -34,8 +34,6 @@ export default {
     modulePreload: { polyfill: false },
     target: 'es2022',
     sourcemap: false,
-    // MapLibre is one ~1.1 MB chunk (300 kB gzipped), loaded only when a map is shown.
-    chunkSizeWarningLimit: 1200,
     rollupOptions: { input: path.resolve(here, 'src/main.js') },
   },
   server: { fs: { allow: [path.resolve(here, '..')] } },

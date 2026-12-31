@@ -1,7 +1,6 @@
 // UI state and actions. Data comes only from the store; this module decides
 // what the user asked for (view, filters, open room/building, pins) and keeps
 // the URL in step.
-import { tick } from 'svelte';
 import { R } from './shared.js';
 import { createStore, visible, TERMINAL, queryKey } from './store.js';
 import { createEngineSource } from './engine-source.js';
@@ -28,8 +27,6 @@ class App {
   pins = $state.raw(readPins());
   room = $state.raw(initial.room);
   building = $state('');
-  /** The building picked on the map: its card shows, the panel does not open. */
-  mapBuilding = $state('');
   /** A quick filter that could not be applied, and the query it belongs to (it shows only there). */
   spanError = $state('');
   spanErrorFor = $state('');
@@ -98,79 +95,8 @@ export const buildingName = code => app.names.get(code) || '';
 
 // ── Actions ──────────────────────────────────────────────────────────────
 export function setView(view) {
-  if (view !== 'dashboard' && app.mapBuilding) clearMapBuilding();
   app.view = view;
   if (view === 'rooms' && app.searchOpen) app.searchOpen = false;
-}
-
-// ── Between the room list and the map (phones, where one hides the other) ──
-// The chosen time stays as it is, and so does the building being looked at.
-let listSpot = null; // where the list was left: { key, y, room, top }
-const listKey = () => JSON.stringify([queryKey(app.query), app.saved, app.freeAllDay]);
-
-/** The first room in view and its height on the screen. Rows off screen only have
-    an estimated height, so a page offset alone would come back to another row. */
-function leaveList() {
-  const row = [...document.querySelectorAll('#rooms-list [data-room-key]')].find(el => el.getBoundingClientRect().bottom > innerHeight / 3);
-  listSpot = { key: listKey(), y: scrollY, room: row?.dataset.roomKey, top: row?.getBoundingClientRect().top };
-}
-
-/** Back to that room; its neighbours take their real height a frame later. */
-function returnToList() {
-  const { y, room, top } = listSpot?.key === listKey() ? listSpot : { y: 0 };
-  const find = () => (y && room ? document.querySelector(`#rooms-list [data-room-key="${CSS.escape(room)}"]`) : null);
-  const align = frames => {
-    const row = find();
-    if (row) scrollBy(0, row.getBoundingClientRect().top - top);
-    if (row && frames) requestAnimationFrame(() => align(frames - 1));
-    else showFocus(row);
-  };
-  scrollTo(0, y);
-  align(2);
-}
-
-/** Focus never rests out of sight: on a short screen "View map" scrolls with the
-    page, so back down the list the room returned to takes focus instead. */
-function showFocus(row) {
-  const button = document.activeElement;
-  if (button?.dataset.focusKey !== 'view-map') return;
-  const { top, bottom } = button.getBoundingClientRect();
-  const { scrollMarginTop, scrollMarginBottom } = getComputedStyle(button); // the bars pinned over the page
-  // The browser rounds the scroll, so a button it has just brought into view can sit a fraction past its margin.
-  if (top >= parseFloat(scrollMarginTop) - 1 && bottom <= innerHeight - parseFloat(scrollMarginBottom) + 1) return;
-  const target = row?.querySelector('.row') ?? button;
-  target.focus({ preventScroll: true });
-  target.scrollIntoView({ block: 'nearest' });
-}
-
-/** Keyboard and screen-reader focus follows to the button that leads back. */
-async function focusSwitch(key) {
-  await tick();
-  document.querySelector(`[data-focus-key="${key}"]`)?.focus({ preventScroll: true });
-}
-
-/** From the list to the map; a list filtered to one building opens its card. */
-export function viewMap() {
-  const code = app.saved ? '' : app.query.building;
-  const known = app.buildings.some(b => b.building === code);
-  leaveList();
-  setView('dashboard');
-  if (known) selectMapBuilding(code);
-  announce(known ? `Map, showing ${buildingName(code) || code}.` : 'Map of campus.');
-  return focusSwitch('view-rooms');
-}
-
-/** From the map to the list; an open building card filters the list to it. */
-export async function viewRooms() {
-  const code = app.mapBuilding;
-  setView('rooms');
-  if (code) {
-    app.saved = false;
-    if (app.query.building !== code) setBuildingFilter(code);
-  }
-  announce(app.saved ? 'Saved rooms.' : app.query.building ? `Free rooms in ${buildingName(app.query.building) || app.query.building}.` : 'Free rooms.');
-  await focusSwitch('view-map');
-  returnToList();
 }
 
 /** Filters, applied: the rest-of-day choice changes only what is shown, so with
@@ -230,22 +156,10 @@ export function openBuilding(code) {
 
 export function closeBuilding() {
   app.building = '';
-  // Back on the map, the card's building stays the target (its heatmap and counts).
-  store.setTarget({ building: app.view === 'dashboard' ? app.mapBuilding : '' });
+  store.setTarget({ building: '' });
 }
 
-/** Pick a building on the map: the store targets it (heatmap included), no panel opens. */
-export function selectMapBuilding(code) {
-  app.mapBuilding = code;
-  store.setTarget({ building: code });
-}
-
-export function clearMapBuilding() {
-  app.mapBuilding = '';
-  if (!app.building) store.setTarget({ building: '' });
-}
-
-/** The quick filters on the map and the room list: free from the start time, for 30 or 60 minutes, or until 11:59 PM. */
+/** The quick filters on the building and room lists: free from the start time, for 30 or 60 minutes, or until 11:59 PM. */
 export const SPANS = [
   { id: 'now', label: 'Now' },
   { id: '30', label: '30m+' },
@@ -277,17 +191,13 @@ function lengthFits(query) {
   return query.until ? toMinutes(query.until) > start : start + (query.for || 0) <= 24 * 60;
 }
 
-/** The count on screen, in words: the map's open card or whole campus, or what the list shows. */
+/** The count on screen, in words: the whole campus on Buildings, or what the room list shows. */
 export function roomCount() {
-  const onMap = app.view === 'dashboard';
+  const campus = app.view === 'dashboard';
   const words = n => (n === 1 ? 'room' : 'rooms');
-  if (!onMap && app.saved) return `${app.savedList.length} saved ${words(app.savedList.length)}`;
-  const building = onMap ? app.mapBuilding : app.shown?.query.building;
-  let n = app.freeRooms.length;
-  if (onMap) {
-    n = building ? (app.roster ?? []).filter(r => r.building === building && app.fits(r)).length
-      : app.buildings.reduce((sum, b) => sum + freeCount(b), 0);
-  }
+  if (!campus && app.saved) return `${app.savedList.length} saved ${words(app.savedList.length)}`;
+  const building = campus ? '' : app.shown?.query.building;
+  const n = campus ? app.buildings.reduce((sum, b) => sum + freeCount(b), 0) : app.freeRooms.length;
   return `${n} ${words(n)} free${app.freeAllDay ? ' for the rest of the day' : ''}${building ? ` in ${building}` : ''}`;
 }
 /** Read the count out after a change that asks the server nothing new. */
@@ -436,8 +346,7 @@ function applyURL() {
   app.saved = next.saved;
   app.soon = next.soon;
   app.room = next.room;
-  if (next.view !== 'dashboard') app.mapBuilding = '';
-  store.setTarget({ query: next.query, room: next.room, building: app.building || app.mapBuilding || '' });
+  store.setTarget({ query: next.query, room: next.room, building: app.building || '' });
   if (moved && queryKey(next.query) === asked) sayCount();
 }
 

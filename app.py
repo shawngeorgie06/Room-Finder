@@ -22,19 +22,27 @@ from campus_metadata import load_registry
 from visitor_log import get_visits, normalize_visitor_id, record_visit
 
 
+KEEPALIVE_SECONDS = 5 * 60
+
+
 def _start_keepalive():
-    """Ping self every 14 min so Render doesn't spin down the free instance."""
+    """Ping self so Render doesn't spin down the free instance after 15 idle minutes.
+
+    Every 5 minutes, so one failed or slow ping still leaves two more before
+    the idle limit. This cannot wake an instance that is already asleep.
+    """
     url = os.environ.get('RENDER_EXTERNAL_URL', '').rstrip('/')
     if not url:
         return  # not on Render, skip
 
     def _ping():
         while True:
-            time.sleep(14 * 60)
+            time.sleep(KEEPALIVE_SECONDS)
             try:
-                urllib.request.urlopen(f"{url}/ping", timeout=10)
-            except Exception:
-                pass  # best-effort, ignore errors
+                with urllib.request.urlopen(f"{url}/ping", timeout=30):
+                    pass
+            except Exception as error:  # the next ping is the retry
+                print(f'Keep-alive ping failed: {error}', flush=True)
 
     t = threading.Thread(target=_ping, daemon=True)
     t.start()
@@ -522,10 +530,6 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
     app.config['FORCE_HTTPS'] = force_https
     # Canonical origin for sitemap/canonical/social tags, e.g. https://rooms.example.edu
     app.config['SITE_URL'] = os.environ.get('SITE_URL', '').strip().rstrip('/')
-    # ArcGIS Location Platform key for satellite imagery (Esri World Imagery).
-    # A browser key, restricted by referrer in the ArcGIS dashboard; without one,
-    # satellite view uses USDA's public NAIP imagery instead.
-    app.config['ARCGIS_API_KEY'] = os.environ.get('ARCGIS_API_KEY', '').strip()
     app.config['VISIT_DB_PATH'] = visit_db_path or os.environ.get(
         'VISIT_DB_PATH', os.path.join(app.instance_path, 'visits.sqlite3')
     )
@@ -691,7 +695,7 @@ def create_app(schedule=None, visit_db_path=None, metadata_registry=None):
 
     @app.context_processor
     def inject_site_url():
-        return {'site_url': _site_url(), 'frontend_assets': frontend_assets, 'arcgis_key': app.config['ARCGIS_API_KEY']}
+        return {'site_url': _site_url(), 'frontend_assets': frontend_assets}
 
     @app.after_request
     def add_availability_headers(response):
