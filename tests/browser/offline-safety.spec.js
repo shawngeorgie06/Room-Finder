@@ -315,7 +315,7 @@ test('a server error while online is an error, not an offline answer', async ({ 
   await expect(page.locator('#data-status-text')).not.toContainText('offline');
 });
 
-test('the precached shell, built assets and map scripts all load offline', async ({ page, context, appURL }) => {
+test('the precached shell, and built assets all load offline', async ({ page, context, appURL }) => {
   await openPublicHome(page, appURL);
   const precache = vmPrecache();
   await expect.poll(() => page.evaluate(async ({ name, paths }) => {
@@ -324,10 +324,8 @@ test('the precached shell, built assets and map scripts all load offline', async
   }, { name: currentCache, paths: precache })).toBe(true);
   await context.setOffline(true);
   await page.goto(appURL + '?view=map');
-  await expect(page.getByRole('heading', { name: 'Campus' })).toBeAttached();
-  await expect(page.locator('#data-status, .map-wrap').first()).toBeAttached();
-  // The map says it is offline (its tiles are third-party and never cached); the list stays.
-  await expect(page.locator('[data-map-state]')).toHaveAttribute('data-map-state', 'offline');
+  await expect(page.getByRole('heading', { name: 'Buildings', level: 1 })).toBeAttached();
+  await expect(page.locator('#data-status')).toBeAttached();
   await expect(page.getByRole('region', { name: 'Building list' })).toBeAttached();
 });
 

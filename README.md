@@ -24,11 +24,9 @@ Live at: [https://njit-commuters-room-finder.onrender.com](https://njit-commuter
 - Future day + time combos fully supported
 
 **Navigation**
-- Campus tab: a text-free vector map (MapLibre GL, OpenFreeMap tiles of OpenStreetMap data) with each building's free count, beside the building list
+- Buildings tab: every building with its free count, sorted by most free or nearest
 - Rooms tab: free rooms ordered by time until the next class (saved rooms first), with that
-  time in one column to compare. The same Now / 30m+ / 1h+ / All day choices as the map
-- Phones: "View map" and "View rooms" switch between the list and the map, keeping the
-  chosen time and building
+  time in one column to compare. The same Now / 30m+ / 1h+ / All day choices as Buildings
 - Per-building room grid, grouped by floor. A floor recorded in
   `data/campus_metadata.json` wins; otherwise the panel groups by room number (first
   digit, `G`/`B` prefixes are ground). Floor *search* still matches recorded floors only,
@@ -57,7 +55,7 @@ Live at: [https://njit-commuters-room-finder.onrender.com](https://njit-commuter
 ## Stack
 
 - **Backend**: Flask (stdlib `csv` + openpyxl for parsing — no pandas), SQLite for the visitor log
-- **Frontend**: Svelte 5 (runes) built by Vite into the committed `static/app/`; MapLibre GL (bundled, loaded on first map view) drawing OpenFreeMap vector tiles. No CDN or font requests.
+- **Frontend**: Svelte 5 (runes) built by Vite into the committed `static/app/`; No CDN or font requests.
 - **Data**: NJIT Banner SSB course schedule export (CSV or XLSX)
 - **Deploy**: `Procfile` runs `gunicorn app:app` (Render-style). Run it as **one worker** — see [Persistence](#persistence-and-scaling).
 
@@ -91,7 +89,7 @@ Node is only needed for CSS/service-worker release steps and browser tests
 | `TRUSTED_PROXY_HOPS` | Non-negative integer, default `0`. When >0, applies `ProxyFix` for that many proxy hops (client IP and scheme). Only set it if your ingress strips/sets `X-Forwarded-*`; an invalid value stops startup. |
 | `SITE_URL` | Public origin, e.g. `https://rooms.example.edu`. Used for canonical links, `sitemap.xml`, `robots.txt` and Open Graph/Twitter image URLs. Defaults to the request's own host. |
 | `FORCE_HTTPS` | `1` to 308-redirect plain-HTTP requests (except `/ping`) to HTTPS. Requires `TRUSTED_PROXY_HOPS` ≥ 1 behind a TLS-terminating proxy (e.g. Render: `1`), otherwise startup fails rather than redirect-looping. HSTS is sent on every HTTPS response regardless. |
-| `RENDER_EXTERNAL_URL` | If set, a background thread pings `/ping` every 14 minutes (keep-alive). |
+| `RENDER_EXTERNAL_URL` | If set, a background thread pings `/ping` every 5 minutes, so the free instance does not reach Render's 15-minute idle limit. It cannot wake an instance that is already asleep. |
 
 Use long random secrets (the rate limiter code recommends at least 32 printable
 ASCII characters, with `UPLOAD_PASSWORD` and `ADMIN_PASSWORD` different).
@@ -277,7 +275,7 @@ bundled `/static/` assets, and read-only schedule APIs (`/api/rooms`, `/api/room
 `/api/buildings`, `/api/room/schedule`, `/api/heatmap`, `/api/terms`, `/api/schedule-info`,
 with only their known query parameters). Home and APIs are network-first with
 offline fallback; assets are cache-first. **Private/admin pages and endpoints
-(`/admin/visits`, upload, export), map tiles, non-GET requests, requests carrying
+(`/admin/visits`, upload, export), non-GET requests, requests carrying
 auth headers, and any response marked `private`/`no-store` or varying on
 cookie/auth are never cached** (and a later private response evicts an earlier copy).
 

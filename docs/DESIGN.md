@@ -13,11 +13,10 @@ The look is **campus signage**: warm paper, ink, one red for "now", and a colour
 
 - Phone first: a tab bar and bottom sheets. Wide screens use a sidebar.
 - The answer comes before filters and explanation.
-- The map has no built-in labels. Building pills carry the names and must not overlap or make the page scroll sideways.
 - Going back returns to the same view.
 
 ## Checking
 
 - Look at 320, 390 and 1280 pixels wide, in light and dark.
-- Check loading, no results, offline, server error, and a failed map.
+- Check loading, no results, offline, and server error.
 - Everything works by keyboard, and dialogs return focus when closed.
