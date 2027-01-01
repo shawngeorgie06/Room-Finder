@@ -134,7 +134,8 @@ def load_schedule(path, *, report=None):
     Explicit online modes and unscheduled blank/TBA/arranged meetings are excluded:
     they cannot establish physical-room occupancy. Supplied non-placeholder in-person
     fields are still validated, so an exclusion cannot hide a malformed meeting.
-    Converged Learning with a physical meeting is included. Blank capacity/term is
+    Converged Learning with a physical meeting is included, as is a blank mode when
+    days, times and location are all given. Blank capacity/term is
     unknown; fractional/negative capacities and mixed known/unknown terms are invalid.
     Limits: 50,000 rows, 128 columns, 4,096 characters/cell, 64 MiB XLSX expansion.
     An optional report dict receives accepted/excluded row counts on success;
@@ -160,7 +161,10 @@ def load_schedule(path, *, report=None):
             values = {field: row.get(field, '').strip() for field in ('Location', 'Days', 'Times', 'Max', 'Term')}
             absent = {field: values[field].upper() in UNSCHEDULED for field in ('Location', 'Days', 'Times')}
             issues = []
-            if mode not in VALID_MODES and (mode or not absent['Location']):
+            # Banner sometimes omits the mode of a section that has a room. A complete
+            # meeting still occupies that room; dropping it would show the room as free.
+            physical = mode in VALID_MODES or (not mode and not any(absent.values()))
+            if not physical and (mode or not absent['Location']):
                 issues.append('Delivery Mode: use a recognized physical or online mode')
             loc = parse_location(values['Location'])
             if not absent['Location'] and loc is None:
@@ -186,7 +190,7 @@ def load_schedule(path, *, report=None):
                 error_count += len(issues)
                 diagnostics.extend(f'row {number}: {issue}' for issue in issues[:max(0, MAX_DIAGNOSTICS - len(diagnostics))])
                 continue
-            if any(absent.values()) or mode not in VALID_MODES:
+            if any(absent.values()):
                 excluded_unscheduled += 1
                 continue
             terms.add(term)

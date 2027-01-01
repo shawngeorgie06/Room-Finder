@@ -80,7 +80,18 @@ def test_legacy_blank_mode_without_physical_location_is_excluded(tmp_path):
     path = tmp_path / 'legacy.csv'
     path.write_bytes(csv_bytes() + csv_bytes(**{'Delivery Mode': '', 'Location': '', 'Max': '0'}).split(b'\r\n', 1)[1])
     assert len(load_schedule(path)) == 1
-    path.write_bytes(csv_bytes() + csv_bytes(**{'Delivery Mode': ''}).split(b'\r\n', 1)[1])
+
+
+def test_blank_mode_with_a_complete_physical_meeting_occupies_the_room(tmp_path):
+    path = tmp_path / 'blank-mode.csv'
+    path.write_bytes(csv_bytes() + csv_bytes(**{'Delivery Mode': '', 'Location': 'TEST 202'}).split(b'\r\n', 1)[1])
+    assert [entry['room'] for entry in load_schedule(path)] == ['G-08', '202']
+
+
+@pytest.mark.parametrize('field,value', [('Days', ''), ('Times', 'TBA')])
+def test_blank_mode_with_a_room_but_incomplete_meeting_is_rejected(tmp_path, field, value):
+    path = tmp_path / 'blank-mode.csv'
+    path.write_bytes(csv_bytes() + csv_bytes(**{'Delivery Mode': '', field: value}).split(b'\r\n', 1)[1])
     with pytest.raises(ValueError, match='Delivery Mode'):
         load_schedule(path)
 
