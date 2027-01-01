@@ -133,7 +133,9 @@ Banner export (requires `UPLOAD_PASSWORD` to be set on the server). No restart i
   six-digit Banner code (…10/30/50/90) or blank. A file must contain **one term**
   (mixed terms are rejected).
 - **Exclusions**: explicit online delivery modes and blank/TBA/TBD/ARR meetings are
-  skipped (they say nothing about physical-room occupancy). The upload response
+  skipped (they say nothing about physical-room occupancy). A blank delivery mode is
+  accepted only when the row gives days, times and a room, because that class still
+  occupies the room. The upload response
   reports accepted/excluded row counts. A file with no in-person entries is rejected.
 - **Errors**: invalid files return `422` with up to 10 row-level diagnostics (cell
   contents are not echoed). Nothing is changed on failure.

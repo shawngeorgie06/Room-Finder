@@ -233,3 +233,14 @@ class TestScheduleInfoStaleness:
         assert resp.status_code == 200
         assert 'stale' in resp.get_json()
         assert 'expected_semester' in resp.get_json()
+
+
+def test_bundled_spring_2027_is_selected_when_the_term_starts():
+    """A fresh deploy has only the committed files, so they must cover the term."""
+    import os
+    import app as app_module
+    from schedule import load_schedule
+    folder = os.path.dirname(os.path.abspath(app_module.__file__))
+    first = _default_schedule_candidates(folder, date(2027, 1, 1), include_published=False)[0]
+    assert first == 'Course_Schedule_202710.csv'
+    assert _term_from_entries(load_schedule(os.path.join(folder, first))) == 202710
